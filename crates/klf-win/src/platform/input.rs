@@ -403,11 +403,13 @@ pub fn is_probe(flags_injected: bool, extra: usize) -> bool {
     flags_injected && extra == PROBE_MARK
 }
 
-/// 2.0.1: the mouse part of the probe. The Windows test showed that a relative move of 0,0 never
-/// reaches the low-level mouse hooks (Windows drops a move without movement): other harmless forms
-/// are tried by the test (`PROBE_KINDS`), the one used is `PROBE_MOUSE`.
+/// 2.0.1: the mouse part of the probe. The Windows test showed that a relative move of 0,0 and a
+/// wheel turn of 0 never reach the low-level mouse hooks (Windows drops an event that changes
+/// nothing); an ABSOLUTE move to the very pixel where the pointer is does, and the pointer stays
+/// put (checked by the test). The test tries every form of `PROBE_KINDS`; `PROBE_MOUSE` is used.
 pub const PROBE_KINDS: [(u8, &str); 4] = [(1, "relative move 0,0"), (2, "wheel 0"), (3, "absolute move to the pointer"), (4, "horizontal wheel 0")];
-pub const PROBE_MOUSE: u8 = 2;
+/// (the Windows test of 01/12: forms 1, 2 and 4 never reach the low-level mouse hooks, form 3 does)
+pub const PROBE_MOUSE: u8 = 3;
 
 fn probe_mouse_input(kind: u8) -> INPUT {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN};

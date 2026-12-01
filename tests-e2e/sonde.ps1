@@ -18,6 +18,8 @@ $avant = if (Test-Path $reglages) { [IO.File]::ReadAllBytes($reglages) } else { 
 $n0 = @(Get-Content $log -ErrorAction SilentlyContinue).Count
 # (le journal tourne à 256 Ko : moins de lignes qu'au départ = nouveau fichier, relu depuis le début)
 function Journal { $l = @(Get-Content $log -ErrorAction SilentlyContinue); if ($l.Count -lt $n0) { $script:n0 = 0 }; $l | Select-Object -Skip $script:n0 }
+Add-Type -AssemblyName System.Windows.Forms
+$pointeur = [System.Windows.Forms.Cursor]::Position   # la sonde ne doit jamais le déplacer
 $env:KLF_TEST_PROBE = '1'
 Start-Process $exe
 Remove-Item Env:KLF_TEST_PROBE
@@ -37,6 +39,9 @@ foreach ($l in $lignes) {
   if ($nom -match 'the form used') { $utilisee = @{ attendu = $attendu; vu = $vu; tous = $tous; nom = $nom } }
 }
 $r | ForEach-Object { Write-Host "       $_" }
+$apres = [System.Windows.Forms.Cursor]::Position
+if ($apres -ne $pointeur) { Fail "la sonde a déplacé le pointeur ($pointeur -> $apres)" }
+$r += "OK    sonde : pointeur resté en place ($apres)"
 if (-not $utilisee) { Fail 'la forme utilisée n''a pas été essayée' }
 if (($utilisee.attendu -band 3) -ne 3) { Fail "les crochets Verr. Maj/clics ne sont pas installés (attendu $($utilisee.attendu))" }
 if (-not $utilisee.tous) { Fail "la forme utilisée ($($utilisee.nom)) n'est pas vue par tous les crochets (attendu $($utilisee.attendu), vu $($utilisee.vu))" }

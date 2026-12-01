@@ -42,7 +42,7 @@ Antivirus blocks the installer? Take the <a href="https://github.com/breslev558/
 
 1. **Install it.** [Download the installer](https://github.com/breslev558/hebrew-keyboard-layout-fixer/releases/latest/download/KeyboardLayoutFixer-Setup.exe) and double-click it. You do not need administrator rights. If Windows says **"Windows protected your PC"**, click **More info**, then **Run anyway**. (The program is not yet signed with a certificate Windows knows. A free signature has been requested.)
 2. **Type as usual.** If you see `akuo` when you wanted `שלום`, the keyboard was on the wrong language. No problem.
-3. **Press F10.** Select the text first, or just leave the cursor at the end of it. The text becomes `שלום` and the keyboard switches to Hebrew, so you can keep typing.
+3. **Press F10, or tap Shift twice quickly.** Select the text first, or just leave the cursor at the end of it. The text becomes `שלום` and the keyboard switches to Hebrew, so you can keep typing.
 
 Good to know:
 
@@ -82,7 +82,7 @@ Press F10 again within 5 seconds, or press Ctrl+Z in the app where you were typi
 Some apps do not accept the fix: apps started "as administrator", and a few others. In a remote-control window (Remote Desktop, AnyDesk, TeamViewer...), install the program on the other PC too. Check that the program is not paused (right-click the icon).
 
 **Can I use another key than F10?**<br>
-Yes. Open the settings, tab **Keys**, and choose your key. On a laptop where F10 needs the Fn key, you can use a double tap on Shift (tab **Advanced**).
+Yes. Tapping **Shift twice quickly** does the same as F10 (on by default since 2.0.2): handy on laptops where F10 plays music or needs the Fn key. You can also choose another key in the settings, tab **Keys**, and turn the double Shift off in the tab **Advanced**.
 
 **Does the program watch what I type?**<br>
 It never sends anything. By default it only counts key presses, never which keys. The options in the **While typing** tab keep the last few words in memory only, and forget them quickly. They are off at first.
@@ -129,7 +129,7 @@ Project files: [CHANGELOG.md](CHANGELOG.md) · [PRIVACY.md](PRIVACY.md) · [THRE
 
 1. **Installez-le** : double-cliquez sur le fichier téléchargé. Aucun droit d'administrateur n'est nécessaire. Si Windows affiche « Windows a protégé votre ordinateur », cliquez sur **Informations complémentaires**, puis **Exécuter quand même**.
 2. **Tapez comme d'habitude.** Si vous voyez `akuo` au lieu de `שלום`, le clavier était dans la mauvaise langue.
-3. **Appuyez sur F10.** Sélectionnez le texte d'abord, ou laissez le curseur à la fin. Le texte est corrigé et le clavier change de langue.
+3. **Appuyez sur F10, ou deux fois vite sur Maj.** Sélectionnez le texte d'abord, ou laissez le curseur à la fin. Le texte est corrigé et le clavier change de langue.
 
 F10 par erreur ? Un deuxième **F10** dans les 5 secondes remet le texte d'origine. **F9** corrige un texte tapé avec Verr. Maj activé.
 
@@ -166,7 +166,7 @@ Projet indépendant, né d'une idée du projet [Keyboard Layout Fixer](https://g
 
 1. **מתקינים**: לוחצים פעמיים על הקובץ שהורדתם. לא צריך הרשאות מנהל. אם מופיעה ההודעה "Windows הגן על המחשב שלך", לוחצים **מידע נוסף** ואז **הפעל בכל זאת**.
 2. **מקלידים כרגיל.** אם רואים `akuo` במקום `שלום`, המקלדת הייתה בשפה הלא נכונה.
-3. **לוחצים F10.** מסמנים את הטקסט קודם, או משאירים את הסמן בסופו. הטקסט מתוקן והמקלדת עוברת לשפה הנכונה.
+3. **לוחצים F10, או פעמיים מהר על Shift.** מסמנים את הטקסט קודם, או משאירים את הסמן בסופו. הטקסט מתוקן והמקלדת עוברת לשפה הנכונה.
 
 לחצתם בטעות? לחיצה שנייה על **F10** תוך 5 שניות מחזירה את הטקסט המקורי. **F9** מתקן טקסט שהוקלד כש-Caps Lock היה מופעל.
 

@@ -165,9 +165,13 @@ pub struct AppSettings {
     /// 1.8.1: never in code editors (VS Code, Visual Studio, JetBrains...): F10 only there
     #[serde(rename = "TypingSkipCodeEditors", deserialize_with = "de_bool_true")]
     pub typing_skip_code_editors: bool,
-    /// 1.8.1: two quick taps on Shift convert like F10 (public install only, off by default)
-    #[serde(rename = "DoubleShiftConvert", deserialize_with = "de_bool_false")]
+    /// 1.8.1: two quick taps on Shift convert like F10. 2.0.2: ON by default, school included (on
+    /// laptops F10 is often a media key: play/pause), F10 still works too.
+    #[serde(rename = "DoubleShiftConvert", deserialize_with = "de_bool_true")]
     pub double_shift_convert: bool,
+    /// 2.0.2: the one-time switch of double Shift to ON was made (see `double_shift_migration`).
+    #[serde(rename = "DoubleShiftDefaultDone", deserialize_with = "de_bool_false")]
+    pub double_shift_default_done: bool,
     /// 1.8.5: F10 converts only the words typed on the wrong layout (word lists needed: public
     /// version; off by default)
     #[serde(rename = "F10OnlyWrongWords", deserialize_with = "de_bool_false")]
@@ -332,7 +336,8 @@ impl Default for AppSettings {
             report_mode: 0,
             typing_suggestions: false,
             typing_skip_code_editors: true,
-            double_shift_convert: false,
+            double_shift_convert: true,
+            double_shift_default_done: false,
             f10_only_wrong_words: false,
             ctrl_tap_language: false,
             messenger_guard: false,
@@ -741,6 +746,23 @@ pub fn tabs_notice_due(file_existed: bool, s: &AppSettings) -> bool {
     file_existed && !s.tabs_notice_done
 }
 
+/// 2.0.2: double Shift becomes ON by default. At the first start of 2.0.2 (`double_shift_default_done`
+/// false), a user of an older version (a settings file was there) gets it switched ON once, with a
+/// notice saying how to turn it off; a new install has it ON already (said by the welcome). Before
+/// 2.0.2 the setting was written with every save, so an explicit « off » cannot be told from the old
+/// default « off »: both are switched on once, and the notice says where to turn it off. The notice
+/// is due for EVERY older file (a file from before 1.8.1 has no value at all and reads « on »: its
+/// user must be told too). Returns whether the notice is due; `s` comes back marked
+/// done (to be saved).
+pub fn double_shift_migration(file_existed: bool, s: &mut AppSettings) -> bool {
+    if s.double_shift_default_done {
+        return false;
+    }
+    s.double_shift_default_done = true;
+    s.double_shift_convert = true;
+    file_existed
+}
+
 /// 2.0.0: a list of programs typed in the settings window ("a.exe, b.exe"; commas, semicolons or
 /// line breaks), trimmed, empty items left out.
 pub fn program_list(text: &str) -> Vec<String> {
@@ -1043,8 +1065,29 @@ mod tests {
     fn advanced_changes_lists_what_differs() {
         use crate::i18n::Msg;
         assert!(advanced_changes(&AppSettings::default()).is_empty());
-        let s = AppSettings { paste_delay_ms: 2000, terminal_support: false, double_shift_convert: true, ..AppSettings::default() };
+        let s = AppSettings { paste_delay_ms: 2000, terminal_support: false, double_shift_convert: false, ..AppSettings::default() };
         assert_eq!(advanced_changes(&s), vec![Msg::AdvDoubleShift, Msg::AdvTerminal, Msg::AdvDelay]);
+    }
+
+    #[test]
+    fn double_shift_switched_on_once() {
+        // an older install with double Shift off: switched on once, notice due, never again
+        let mut s = AppSettings { double_shift_convert: false, ..AppSettings::default() };
+        assert!(double_shift_migration(true, &mut s));
+        assert!(s.double_shift_convert && s.double_shift_default_done);
+        s.double_shift_convert = false; // the user turns it off after the notice: kept
+        assert!(!double_shift_migration(true, &mut s));
+        assert!(!s.double_shift_convert);
+        // already on (or a file from before 1.8.1, without the value): told too; a new install: no notice
+        let mut s = AppSettings { double_shift_convert: true, ..AppSettings::default() };
+        assert!(double_shift_migration(true, &mut s));
+        let mut s = AppSettings::default();
+        assert!(s.double_shift_convert && !double_shift_migration(false, &mut s) && s.double_shift_default_done);
+        // a file of an older version without the field: on (new default), flag absent = not done
+        let s: AppSettings = serde_json::from_str("{ \"HotkeyKey\": 99 }").unwrap();
+        assert!(s.double_shift_convert && !s.double_shift_default_done);
+        let s: AppSettings = serde_json::from_str("{ \"DoubleShiftConvert\": false }").unwrap();
+        assert!(!s.double_shift_convert);
     }
 
     #[test]

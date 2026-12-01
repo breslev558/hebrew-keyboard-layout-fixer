@@ -196,6 +196,13 @@ jobs:
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File tests-e2e\sonde.ps1
           exit $LASTEXITCODE
+      - name: Double Maj (activé par défaut, ancien réglage basculé une fois, Maj tenue / lettre / lent / décoché, 2.0.2)
+        if: success() || failure()
+        timeout-minutes: 5
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests-e2e\double-maj.ps1
+          exit $LASTEXITCODE
       - name: Audit visuel (toutes les fenêtres, 3 langues, 150 % et 200 %, contraste élevé, désinstallation)
         if: success() || failure()
         timeout-minutes: 15

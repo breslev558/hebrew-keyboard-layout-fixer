@@ -276,6 +276,8 @@ pub enum Msg {
     NoticeNewSettings,
     /// 2.0.0: added to the notice when « last word only » was ticked (the option is gone)
     NoticeLastWord,
+    /// 2.0.2: once, double Shift switched on
+    NoticeDoubleShift,
 }
 
 pub const ALL_MSGS: &[Msg] = &[
@@ -290,7 +292,7 @@ pub const ALL_MSGS: &[Msg] = &[
     Msg::CheckSound, Msg::CheckConsole, Msg::CheckTerminal, Msg::NameBubblePosition, Msg::NameSettingsPages, Msg::CheckAutostart, Msg::AutostartManaged, Msg::LabelLanguage,
     Msg::LanguageAuto, Msg::ButtonSave, Msg::ButtonClose, Msg::ButtonAbout, Msg::HotkeyInvalid, Msg::SaveFailed, Msg::AutostartFailed, Msg::AboutText, Msg::IndicatorCapsOn, Msg::IndicatorCapsOff, Msg::CheckIndicator, Msg::SchoolManaged, Msg::ButtonExport, Msg::ButtonImport, Msg::ButtonUndoImport, Msg::ImportConfirm, Msg::ImportNothing, Msg::ImportFailed, Msg::ImportTooBig, Msg::ImportNotJson, Msg::ImportUnknownFormat, Msg::ImportNewerFormat, Msg::ImportUnreadable, Msg::MenuRestoreClipboard, Msg::MenuCheckUpdates, Msg::MenuPreview, Msg::WelcomeTitle, Msg::WelcomeText, Msg::WelcomeTry, Msg::WelcomeClose, Msg::WelcomeNoMore, Msg::MenuInstallUpdate, Msg::UpdateAvailable, Msg::UpdateInstalling, Msg::UpdateFailed, Msg::ClipboardRestoredLater, Msg::ClipboardNotRestoredNewCopy, Msg::ImportDone, Msg::ExportDone, Msg::UndoConfirm, Msg::UndoNone, Msg::CheckLastWord, Msg::TabSimple, Msg::TabAdvanced, Msg::TabDiagnostic, Msg::LabelHotkeyLayout, Msg::LabelHotkeyCase, Msg::LabelWorkshop, Msg::WorkFollow, Msg::WorkToLatin, Msg::WorkToHebrew, Msg::WorkCase, Msg::ButtonCopyResult, Msg::LabelText, Msg::CheckCareful, Msg::CheckCapsOff, Msg::LabelLimit, Msg::LabelDelay, Msg::LabelExcluded, Msg::NumberInvalid, Msg::DiagNone, Msg::DiagLast, Msg::ButtonCopyDiag, Msg::ButtonRefresh, Msg::DiagCopied, Msg::CopyFailed, Msg::LayoutsLine, Msg::MenuReports, Msg::MenuReportProblem, Msg::MenuSendReport, Msg::MenuReportAlways, Msg::MenuReportNever, Msg::ReportAskTitle, Msg::ReportAskText, Msg::ReportSent, Msg::ReportFailed, Msg::ReportDialogText, Msg::ReportPreviewLabel, Msg::ReportSend, Msg::ReportCancel, Msg::MenuTyping, Msg::TypingReady, Msg::TypingFailed, Msg::MenuTypingWords, Msg::TypingUndone, Msg::TypingWordsHelp, Msg::MenuDoubleShift, Msg::MenuTypingSound, Msg::QuickBrake, Msg::HookBrake, Msg::MenuCtrlTap, Msg::MenuMessengerGuard, Msg::MessengerWarning, Msg::MenuOneLanguage, Msg::MenuOneLanguageFile, Msg::OneLanguageHelp, Msg::TypingRestored, Msg::HookLost, Msg::MenuF10WrongWords, Msg::DormantFullscreen, Msg::DormantExcluded, Msg::DormantCodeEditor, Msg::DormantSensitive, Msg::MenuReplacements, Msg::MenuReplacementsFile, Msg::ReplacementsHelp, Msg::ButtonCheckUpdate, Msg::UpdateUpToDate, Msg::UpdateCheckFailed, Msg::UpdatesManaged,
     Msg::TabGeneral, Msg::TabConversion, Msg::TabTyping, Msg::TabApps, Msg::TabAbout, Msg::LabelLanguageFixed, Msg::CheckEnabled, Msg::NoteEnabled, Msg::NoteCareful, Msg::NoteDirection, Msg::NoteLimitDelay, Msg::NoteNotHere, Msg::NoteRules, Msg::LabelRulesDisabled, Msg::LabelRulesSelection, Msg::NoteRulesHow, Msg::ButtonDefaults, Msg::ButtonSendReport, Msg::TipPausedUntil,
-    Msg::NotePreview, Msg::NameWorkMode, Msg::NoteHotkey, Msg::NoteHotkeyCase, Msg::HotkeyTaken, Msg::NoteSwitch, Msg::NoteTypingOn, Msg::NoteWords, Msg::NoteShortcuts, Msg::NoteRuleOff, Msg::NoteRuleSel, Msg::NoteOneLanguage, Msg::AdvancedNothing, Msg::AdvancedChanged, Msg::AdvDirection, Msg::AdvWrongWords, Msg::AdvDoubleShift, Msg::AdvCtrlTap, Msg::AdvTerminal, Msg::AdvTypingSound, Msg::AdvMessenger, Msg::AdvLimit, Msg::AdvDelay, Msg::NoteMessenger, Msg::PrivacyLine, Msg::ButtonShowReport, Msg::ButtonHideReport, Msg::NameReport, Msg::LabelReports, Msg::ReportModeAsk, Msg::ReportModeAlways, Msg::ReportModeNever, Msg::LinkOurs, Msg::LinkOrigin, Msg::NoticeNewSettings, Msg::NoticeLastWord,
+    Msg::NotePreview, Msg::NameWorkMode, Msg::NoteHotkey, Msg::NoteHotkeyCase, Msg::HotkeyTaken, Msg::NoteSwitch, Msg::NoteTypingOn, Msg::NoteWords, Msg::NoteShortcuts, Msg::NoteRuleOff, Msg::NoteRuleSel, Msg::NoteOneLanguage, Msg::AdvancedNothing, Msg::AdvancedChanged, Msg::AdvDirection, Msg::AdvWrongWords, Msg::AdvDoubleShift, Msg::AdvCtrlTap, Msg::AdvTerminal, Msg::AdvTypingSound, Msg::AdvMessenger, Msg::AdvLimit, Msg::AdvDelay, Msg::NoteMessenger, Msg::PrivacyLine, Msg::ButtonShowReport, Msg::ButtonHideReport, Msg::NameReport, Msg::LabelReports, Msg::ReportModeAsk, Msg::ReportModeAlways, Msg::ReportModeNever, Msg::LinkOurs, Msg::LinkOrigin, Msg::NoticeNewSettings, Msg::NoticeLastWord, Msg::NoticeDoubleShift,
 ];
 
 /// `{key}` in a text is replaced by the hotkey name (e.g. F10).
@@ -637,9 +639,9 @@ pub fn text(lang: Lang, m: Msg) -> &'static str {
         (WelcomeTitle, He) => "ברוכים הבאים למתקן שפת המקלדת",
         (WelcomeTitle, Fr) => "Bienvenue dans le correcteur de clavier",
         (WelcomeTitle, En) => "Welcome to Keyboard Layout Fixer",
-        (WelcomeText, He) => "הקלדתם בשפה הלא נכונה? סמנו את הטקסט ולחצו על {key}: הוא יתוקן. בלי סימון, השורה מתוקנת מהסמן ועד תחילתה.\n\u{200F}F9 מתקן טקסט שהוקלד כש-Caps Lock היה דולק.\nהסמל נמצא ליד השעון: לחיצה פותחת את ההגדרות, לחיצה ימנית את התפריט.",
-        (WelcomeText, Fr) => "Vous avez tapé avec le mauvais clavier ? Sélectionnez le texte et appuyez sur {key} : il est corrigé. Sans sélection, la ligne est corrigée du curseur jusqu'à son début.\nF9 corrige un texte tapé avec Verr. Maj allumé.\nL'icône est près de l'horloge : un clic ouvre les paramètres, un clic droit le menu.",
-        (WelcomeText, En) => "Typed with the wrong keyboard layout? Select the text and press {key}: it is fixed. With nothing selected, the line is fixed from the cursor back to its start.\nF9 fixes text typed with Caps Lock on.\nThe icon is near the clock: click it for the settings, right-click for the menu.",
+        (WelcomeText, He) => "הקלדתם בשפה הלא נכונה? סמנו את הטקסט ולחצו על {key}: הוא יתוקן. בלי סימון, השורה מתוקנת מהסמן ועד תחילתה. שתי לחיצות מהירות על Shift עושות אותו דבר.\n\u{200F}F9 מתקן טקסט שהוקלד כש-Caps Lock היה דולק.\nהסמל נמצא ליד השעון: לחיצה פותחת את ההגדרות, לחיצה ימנית את התפריט.",
+        (WelcomeText, Fr) => "Vous avez tapé avec le mauvais clavier ? Sélectionnez le texte et appuyez sur {key} : il est corrigé. Sans sélection, la ligne est corrigée du curseur jusqu'à son début. Deux appuis rapides sur Maj font la même chose.\nF9 corrige un texte tapé avec Verr. Maj allumé.\nL'icône est près de l'horloge : un clic ouvre les paramètres, un clic droit le menu.",
+        (WelcomeText, En) => "Typed with the wrong keyboard layout? Select the text and press {key}: it is fixed. With nothing selected, the line is fixed from the cursor back to its start. Tapping Shift twice quickly does the same.\nF9 fixes text typed with Caps Lock on.\nThe icon is near the clock: click it for the settings, right-click for the menu.",
         (WelcomeTry, He) => "נסה עכשיו",
         (WelcomeTry, Fr) => "Essayer maintenant",
         (WelcomeTry, En) => "Try it now",
@@ -980,6 +982,9 @@ pub fn text(lang: Lang, m: Msg) -> &'static str {
         (LinkOrigin, He) => "הפרויקט המקורי של Ravid Saadia\u{200F}",
         (LinkOrigin, Fr) => "Projet d'origine de Ravid Saadia",
         (LinkOrigin, En) => "Original project by Ravid Saadia",
+        (NoticeDoubleShift, He) => "חדש: שתי לחיצות מהירות על Shift מתקנות את הטקסט, כמו {key}. נוח במחשב נייד שבו {key} מפעיל מוזיקה. לביטול: הגדרות > מתקדם.",
+        (NoticeDoubleShift, Fr) => "Nouveau : deux appuis rapides sur Maj corrigent le texte, comme {key}. Pratique sur les portables où {key} lance la musique. Pour le désactiver : Paramètres > Avancé.",
+        (NoticeDoubleShift, En) => "New: tap Shift twice quickly to fix the text, like {key}. Handy on laptops where {key} plays music. To turn it off: Settings > Advanced.",
         (NoticeNewSettings, He) => "ההגדרות סודרו מחדש: הכול נמצא עכשיו ב-6 לשוניות.",
         (NoticeNewSettings, Fr) => "Nouvelle présentation des réglages : tout est maintenant dans 6 onglets.",
         (NoticeNewSettings, En) => "New settings layout: everything is now in 6 tabs.",

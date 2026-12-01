@@ -108,6 +108,7 @@ pub fn differences(old: &AppSettings, new: &AppSettings, locked: &Locked) -> Vec
 pub fn keep_program_marks(current: &AppSettings, mut new: AppSettings) -> AppSettings {
     new.welcome_done |= current.welcome_done;
     new.tabs_notice_done |= current.tabs_notice_done;
+    new.double_shift_default_done |= current.double_shift_default_done; // 2.0.2
     new
 }
 

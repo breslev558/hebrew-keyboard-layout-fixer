@@ -26,6 +26,8 @@ pub struct Policy {
     pub check_updates: Option<bool>,
     pub show_preview: Option<bool>,
     pub play_sound: Option<bool>,
+    /// 2.0.2: double Shift = fix (on by default)
+    pub double_shift_convert: Option<bool>,
     pub switch_language_after_convert: Option<bool>,
     pub max_character_limit: Option<i64>,
     pub paste_delay_ms: Option<i64>,
@@ -59,6 +61,7 @@ pub struct Locked {
     pub check_updates: bool,
     pub show_preview: bool,
     pub play_sound: bool,
+    pub double_shift_convert: bool,
     pub switch_language_after_convert: bool,
     pub max_character_limit: bool,
     pub paste_delay_ms: bool,
@@ -112,6 +115,7 @@ pub fn from_values(values: &[(String, RegValue)]) -> Policy {
             "indicator" => p.indicator = bool_of(name, v, &mut ign),
             "showbubble" => p.show_bubble = bool_of(name, v, &mut ign),
             "playsound" => p.play_sound = bool_of(name, v, &mut ign),
+            "doubleshiftconvert" => p.double_shift_convert = bool_of(name, v, &mut ign),
             "checkupdates" => p.check_updates = bool_of(name, v, &mut ign),
             "showpreview" => p.show_preview = bool_of(name, v, &mut ign),
             "bubbleposition" => match v {
@@ -238,6 +242,7 @@ pub fn effective(user: &AppSettings, p: &Policy) -> (AppSettings, Locked) {
     take!(check_updates);
     take!(show_preview);
     take!(play_sound);
+    take!(double_shift_convert);
     take!(switch_language_after_convert);
     take!(max_character_limit);
     take!(paste_delay_ms);
@@ -315,6 +320,7 @@ pub fn report_lines(p: &Policy) -> Vec<String> {
     show!(check_updates, "CheckUpdates");
     show!(show_preview, "ShowPreview");
     show!(play_sound, "PlaySound");
+    show!(double_shift_convert, "DoubleShiftConvert");
     show!(switch_language_after_convert, "SwitchLanguageAfterConvert");
     show!(max_character_limit, "MaxCharacterLimit");
     show!(paste_delay_ms, "PasteDelayMs");
@@ -358,6 +364,15 @@ mod tests {
         assert_eq!(p.app_rules.len(), MAX_RULES);
         assert!(p.app_rules.iter().any(|r| r.process == "machine.exe" && r.mode == RuleMode::SelectionOnly));
         assert_eq!(p.ignored.iter().filter(|m| m.contains("limite")).count(), 1, "{:?}", p.ignored);
+    }
+
+    #[test]
+    fn school_can_impose_double_shift() {
+        let p = from_values(&vals(&[("DoubleShiftConvert", RegValue::Dword(0))]));
+        let (s, l) = effective(&AppSettings::default(), &p);
+        assert!(!s.double_shift_convert && l.double_shift_convert);
+        let (s, l) = effective(&AppSettings::default(), &Policy::default());
+        assert!(s.double_shift_convert && !l.double_shift_convert, "2.0.2: on by default, school included");
     }
 
     #[test]

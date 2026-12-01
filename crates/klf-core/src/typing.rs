@@ -788,6 +788,11 @@ pub const GAP_MS: u64 = 400;
 pub struct DoubleShift {
     down_at: Option<u64>,
     last_tap: Option<u64>,
+    /// 2.0.2: end of the last tap that fired (or that was held back after it): Shift tapped on and
+    /// on without a pause (5 times = the Sticky Keys shortcut of Windows) fixes only
+    /// once; a new double Shift after a pause longer than `GAP_MS` works (a second one undoes the
+    /// fix), and any other key ends the chain at once
+    fired_at: Option<u64>,
 }
 
 impl DoubleShift {
@@ -813,7 +818,10 @@ impl DoubleShift {
         match self.last_tap {
             Some(l) if now.saturating_sub(l) <= GAP_MS => {
                 self.last_tap = None;
-                true
+                // the first tap of this pair came right after the previous fix: the same chain
+                let chained = self.fired_at.is_some_and(|f| l.saturating_sub(f) <= GAP_MS);
+                self.fired_at = Some(now);
+                !chained
             }
             _ => {
                 self.last_tap = Some(now);
@@ -1048,6 +1056,26 @@ mod tests {
         d.key(true, true, 0);
         d.key(true, false, 50);
         assert!(!d.key(true, true, 600) && !d.key(true, false, 650));
+        // 2.0.2: Shift tapped 5 times (Sticky Keys shortcut): one fix only; another key ends the wait
+        let mut d = DoubleShift::default();
+        let mut fired = 0;
+        for i in 0..5u64 {
+            d.key(true, true, i * 150);
+            if d.key(true, false, i * 150 + 50) {
+                fired += 1;
+            }
+        }
+        assert_eq!(fired, 1);
+        d.key(false, true, 900);
+        d.key(true, true, 1000);
+        d.key(true, false, 1050);
+        d.key(true, true, 1150);
+        assert!(d.key(true, false, 1200), "after a letter: works again at once");
+        // a second double Shift after a short pause (to undo the fix): works
+        d.key(true, true, 1700);
+        d.key(true, false, 1750);
+        d.key(true, true, 1850);
+        assert!(d.key(true, false, 1900), "after a pause longer than GAP_MS: works");
         // key repeat while held does not count as a second tap
         let mut d = DoubleShift::default();
         d.key(true, true, 0);

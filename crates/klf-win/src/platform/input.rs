@@ -577,11 +577,20 @@ unsafe extern "system" fn click_hook(code: i32, wp: usize, lp: isize) -> isize {
             // SAFETY: passes the event on unchanged.
             return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wp, lp) };
         }
+        // 2.0.2: the mouse used (moved, wheel: Shift+wheel scrolls sideways) = activity, and no
+        // double Shift across a wheel turn
+        if m.flags & LLMHF_INJECTED == 0 {
+            DSHIFT_ACTIVE_AT.store(tick64(), std::sync::atomic::Ordering::Relaxed);
+            if matches!(wp as u32, windows_sys::Win32::UI::WindowsAndMessaging::WM_MOUSEWHEEL | windows_sys::Win32::UI::WindowsAndMessaging::WM_MOUSEHWHEEL) {
+                double_shift_reset();
+            }
+        }
     }
     if code >= 0 && matches!(wp as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) {
         // SAFETY: for code >= 0, lp points to a MSLLHOOKSTRUCT (contract of WH_MOUSE_LL).
         let m = unsafe { &*(lp as *const MSLLHOOKSTRUCT) };
         LAST_CLICK_AT.store(stamp(m.time), std::sync::atomic::Ordering::SeqCst);
+        double_shift_reset(); // 2.0.2: Shift+click is not a double Shift
         // 1.9.5: a click in the terminal (a right click pastes there): the run is forgotten
         if TERM_WATCH.load(std::sync::atomic::Ordering::Relaxed) {
             match TERM.try_lock() {
@@ -763,6 +772,72 @@ fn terminal_key(k: &windows_sys::Win32::UI::WindowsAndMessaging::KBDLLHOOKSTRUCT
     t.key(stroke, ctrl_alt_win, tick64());
 }
 
+// ---- 2.0.2: double Shift = fix, watched by THIS hook (always in place, school included; it used
+// to need the "fix while typing" hooks, public version only). On laptops F10 is often a media key.
+
+/// message posted to the main window on a double Shift
+pub const WM_APP_DOUBLE_SHIFT: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 12;
+static DSHIFT_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static DSHIFT_HWND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// 2.0.2: last use of the keyboard (another key than Shift) or of the mouse (GetTickCount64): a
+/// double Shift after 5 minutes without any is someone waking the screen, not a fix
+static DSHIFT_ACTIVE_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+const DSHIFT_IDLE_MS: u64 = 5 * 60_000;
+/// the Windows test (KLF_TEST_DSHIFT=1 at start): Shift keys injected with TEST_TERMINAL_MARK count
+/// as the user's (the test cannot press keys for real)
+static DSHIFT_TEST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+thread_local! {
+    /// (the hooks run on the UI thread only)
+    static DSHIFT: std::cell::RefCell<klf_core::typing::DoubleShift> = std::cell::RefCell::new(klf_core::typing::DoubleShift::default());
+}
+
+/// 2.0.2: double Shift watched (setting on, not paused) and the window told.
+pub fn set_double_shift(on: bool, hwnd: usize) {
+    // (the program just started or the setting changed: counts as activity)
+    DSHIFT_ACTIVE_AT.store(tick64(), std::sync::atomic::Ordering::Relaxed);
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| DSHIFT_TEST.store(std::env::var("KLF_TEST_DSHIFT").is_ok_and(|v| v == "1"), std::sync::atomic::Ordering::SeqCst));
+    DSHIFT_HWND.store(hwnd, std::sync::atomic::Ordering::SeqCst);
+    DSHIFT_ON.store(on, std::sync::atomic::Ordering::SeqCst);
+    double_shift_reset();
+}
+
+fn double_shift_reset() {
+    let _ = DSHIFT.try_with(|d| *d.borrow_mut() = klf_core::typing::DoubleShift::default());
+}
+
+/// (keyboard hook) one key event of the user (never an injected one, never the probe): a quick
+/// Shift tap, then another, with nothing else between, no Ctrl/Alt/Win (Alt+Shift, Ctrl+Shift switch
+/// the layout or the direction), no click (Shift+click selects).
+fn double_shift_key(vk: u32, is_down: bool) {
+    if !DSHIFT_ON.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let vk = vk as u16;
+    let is_shift = matches!(vk, VK_SHIFT | VK_LSHIFT | VK_RSHIFT);
+    let idle = tick64().saturating_sub(DSHIFT_ACTIVE_AT.load(std::sync::atomic::Ordering::Relaxed)) >= DSHIFT_IDLE_MS;
+    if !is_shift {
+        DSHIFT_ACTIVE_AT.store(tick64(), std::sync::atomic::Ordering::Relaxed);
+    }
+    let mods = matches!(vk, VK_CONTROL | VK_LCONTROL | VK_RCONTROL | VK_MENU | VK_LMENU | VK_RMENU | VK_LWIN | VK_RWIN);
+    if (!is_shift && !is_down) || mods {
+        double_shift_reset();
+        return;
+    }
+    let fired = DSHIFT.try_with(|d| d.borrow_mut().key(is_shift, is_down, tick64())).unwrap_or(false);
+    if fired && idle {
+        crate::util::log("Double Shift: nothing done (no other key nor mouse for 5 minutes: waking the screen?)");
+        return;
+    }
+    if fired && ![VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN].iter().any(|k| down(*k)) {
+        let h = DSHIFT_HWND.load(std::sync::atomic::Ordering::SeqCst);
+        if h != 0 {
+            // SAFETY: posting a message without pointers (a closed window only makes it fail).
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(h as _, WM_APP_DOUBLE_SHIFT, 0, 0) };
+        }
+    }
+}
+
 unsafe extern "system" fn caps_hook(code: i32, wp: usize, lp: isize) -> isize {
     use windows_sys::Win32::UI::WindowsAndMessaging::{CallNextHookEx, KBDLLHOOKSTRUCT, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP};
     // trivial on purpose: a slow hook is skipped, then removed, by Windows
@@ -775,6 +850,12 @@ unsafe extern "system" fn caps_hook(code: i32, wp: usize, lp: isize) -> isize {
             note_probe(klf_core::hooks::SEEN_CAPS_KEY);
             // SAFETY: passes the event on unchanged.
             return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wp, lp) };
+        }
+        // 2.0.2: double Shift (keys of the user only: an injected key is not looked at)
+        let test = DSHIFT_TEST.load(std::sync::atomic::Ordering::Relaxed) && k.dwExtraInfo == TEST_TERMINAL_MARK;
+        if k.flags & windows_sys::Win32::UI::WindowsAndMessaging::LLKHF_INJECTED == 0 || test {
+            let down = matches!(wp as u32, windows_sys::Win32::UI::WindowsAndMessaging::WM_KEYDOWN | windows_sys::Win32::UI::WindowsAndMessaging::WM_SYSKEYDOWN);
+            double_shift_key(k.vkCode, down);
         }
     }
     // the key of a hotkey (with its modifiers held); for a key-up, the key alone

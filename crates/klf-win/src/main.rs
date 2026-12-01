@@ -1,4 +1,4 @@
-//! Keyboard Layout Fixer — Rust 2.0.1. Fixes text typed with the wrong keyboard layout
+//! Keyboard Layout Fixer — Rust 2.0.2. Fixes text typed with the wrong keyboard layout
 //! (Hebrew <-> English) with one key (F10). Based on RavidSaadia/Keyboard_Layout_Fixer (MIT).
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -90,6 +90,7 @@ fn main() {
     indicator::configure();
     app::post_welcome();
     app::tabs_notice_at_start(file_existed);
+    app::double_shift_at_start(file_existed); // 2.0.2
     report::at_start(hwnd);
     typing::apply();
     if arg("--settings") {

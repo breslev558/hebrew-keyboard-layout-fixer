@@ -1148,7 +1148,6 @@ fn fill_controls() {
     let typing = crate::typing::allowed();
     for (id, on) in [
         (ID_F10_WRONG, s.f10_only_wrong_words),
-        (ID_DOUBLE_SHIFT, s.double_shift_convert),
         (ID_CTRL_TAP, s.ctrl_tap_language),
         (ID_TYPING, s.typing_suggestions),
         (ID_TYPING_SOUND, s.typing_sound),
@@ -1159,6 +1158,8 @@ fn fill_controls() {
         set_checked(id, on && typing);
         enable(id, typing);
     }
+    // 2.0.2: double Shift everywhere, school included (the administrator may impose it)
+    set_checked(ID_DOUBLE_SHIFT, s.double_shift_convert);
     enable(ID_ONE_LANGUAGE_FILE, typing);
     set_text(ID_NOTE_TYPING, if typing { "" } else { text(l, Msg::NoteNotHere) });
     let reports = crate::report::enabled();
@@ -1180,6 +1181,7 @@ fn fill_controls() {
         (ID_BUBBLE_POS, lk.bubble_position, ID_BUBBLE),
         (ID_PREVIEW, lk.show_preview, ID_PREVIEW),
         (ID_SOUND, lk.play_sound, ID_SOUND),
+        (ID_DOUBLE_SHIFT, lk.double_shift_convert, ID_DOUBLE_SHIFT),
         (ID_CAREFUL, lk.require_selection, ID_CAREFUL),
         (ID_LIMIT, lk.max_character_limit, ID_LBL_LIMIT),
         (ID_DELAY, lk.paste_delay_ms, ID_LBL_DELAY),
@@ -1257,7 +1259,7 @@ fn on_defaults() {
                 send(ID_DIRECTION, CB_SETCURSEL, d.mixed_text_mode.as_number() as usize, 0);
             }
             check(ID_F10_WRONG, !typing, d.f10_only_wrong_words);
-            check(ID_DOUBLE_SHIFT, !typing, d.double_shift_convert);
+            check(ID_DOUBLE_SHIFT, lk.double_shift_convert, d.double_shift_convert);
             check(ID_CTRL_TAP, !typing, d.ctrl_tap_language);
             check(ID_TERMINAL, school_pc(), d.terminal_support);
             check(ID_TYPING_SOUND, !typing, d.typing_sound);
@@ -1350,7 +1352,7 @@ fn read_controls() -> Option<AppSettings> {
     // public per-user install only: elsewhere the user's values stay as they are
     let no_typing = !crate::typing::allowed();
     s.f10_only_wrong_words = keep(no_typing, old.f10_only_wrong_words, ID_F10_WRONG);
-    s.double_shift_convert = keep(no_typing, old.double_shift_convert, ID_DOUBLE_SHIFT);
+    s.double_shift_convert = keep(lk.double_shift_convert, old.double_shift_convert, ID_DOUBLE_SHIFT);
     s.ctrl_tap_language = keep(no_typing, old.ctrl_tap_language, ID_CTRL_TAP);
     s.typing_suggestions = keep(no_typing, old.typing_suggestions, ID_TYPING);
     s.typing_sound = keep(no_typing, old.typing_sound, ID_TYPING_SOUND);

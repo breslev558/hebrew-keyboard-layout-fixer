@@ -36,7 +36,7 @@ const READY: usize = 3;
 const FAILED: usize = 4;
 const TABLES: usize = 5;
 const UNDO: usize = 6;
-const DOUBLE_SHIFT: usize = 7;
+// (7 was the double Shift: watched by the keyboard hook of platform::input since 2.0.2)
 const REPLACE: usize = 8;
 const REPL_REFRESH: usize = 9;
 const VERIFY: usize = 10;
@@ -275,7 +275,6 @@ thread_local! {
     static PENDING_SHOW: RefCell<Option<Proposal>> = const { RefCell::new(None) };
     static LAST_FIX: RefCell<Option<LastFix>> = const { RefCell::new(None) };
     static SWALLOW_BACK_UP: Cell<bool> = const { Cell::new(false) };
-    static DSHIFT: RefCell<t::DoubleShift> = RefCell::new(t::DoubleShift::default());
     /// what the hooks serve (read in the hook: no settings lock there)
     static WANT_TYPING: Cell<bool> = const { Cell::new(false) };
     /// 1.8.2, text replacements on
@@ -310,7 +309,6 @@ thread_local! {
     static VERIFY_SEEN: RefCell<Option<Vec<u16>>> = const { RefCell::new(None) };
     static MAPS_ALTGR: RefCell<HashMap<u32, HashMap<u32, char>>> = RefCell::new(HashMap::new());
 
-    static WANT_DSHIFT: Cell<bool> = const { Cell::new(false) };
     /// the Tab key-up that follows a swallowed Tab is swallowed too
     static SWALLOW_TAB_UP: Cell<bool> = const { Cell::new(false) };
     /// unshifted characters of each installed layout, by scan code (prepared outside the hook)
@@ -334,9 +332,11 @@ pub fn active() -> bool {
 /// Settings changed or program started (UI thread): hooks on or off as the option says.
 pub fn apply() {
     let s = app::settings();
-    let (typing, dshift) = (s.typing_suggestions && allowed(), s.double_shift_convert && allowed());
+    // 2.0.2: the double Shift no longer needs these hooks: the keyboard hook of platform::input
+    // watches it (school included); told here, at every change of the settings
+    input::set_double_shift(s.double_shift_convert, app::main_window() as usize);
+    let typing = s.typing_suggestions && allowed();
     WANT_TYPING.with(|w| w.set(typing));
-    WANT_DSHIFT.with(|w| w.set(dshift));
     let repl = s.text_replacements && allowed();
     WANT_REPL.with(|w| w.set(repl));
     let ctrl = s.ctrl_tap_language && allowed();
@@ -350,7 +350,7 @@ pub fn apply() {
     if s.f10_only_wrong_words && allowed() && !dict_ready() {
         load_lists();
     }
-    if !typing && !dshift && !repl && !ctrl {
+    if !typing && !repl && !ctrl {
         stop();
         app::refresh_dormant(None);
         return;
@@ -375,7 +375,6 @@ pub fn reset() {
     PROPOSAL.with(|p| p.borrow_mut().take());
     PENDING_SHOW.with(|p| p.borrow_mut().take());
     LAST_FIX.with(|p| p.borrow_mut().take());
-    DSHIFT.with(|d| *d.borrow_mut() = t::DoubleShift::default());
     TOKEN.with(|b| b.borrow_mut().interrupt()); // "ho" + click + "tel" is not the shortcut "tel"
     PENDING_REPL.with(|p| p.borrow_mut().take());
 }
@@ -767,23 +766,6 @@ unsafe fn key_proc_inner(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && k.vkCode == VK_RETURN as u32 && ENTER_HELD.with(|e| e.replace(true)) && SWALLOW_ENTER_UP.with(|s| s.get()) {
                 return 1;
             }
-            if WANT_DSHIFT.with(|d| d.get()) {
-                let is_shift = matches!(k.vkCode as u16, VK_SHIFT | VK_LSHIFT | VK_RSHIFT);
-                let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
-                let mods = matches!(k.vkCode as u16, VK_CONTROL | VK_LCONTROL | VK_RCONTROL | VK_MENU | VK_LMENU | VK_RMENU | VK_LWIN | VK_RWIN);
-                // a key-up of another key, or Ctrl/Alt/Win held (Alt+Shift, Ctrl+Shift change
-                // the layout or the direction): never a double Shift
-                if (!is_shift && !down) || mods {
-                    DSHIFT.with(|d| *d.borrow_mut() = t::DoubleShift::default());
-                } else if DSHIFT.with(|d| d.borrow_mut().key(is_shift, down, tick()))
-                    && !self::down(VK_CONTROL)
-                    && !self::down(VK_MENU)
-                    && !self::down(VK_LWIN)
-                    && !self::down(VK_RWIN)
-                {
-                    post(DOUBLE_SHIFT);
-                }
-            }
             if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && on_key(k.vkCode, k.scanCode) {
                 return 1;
             }
@@ -818,7 +800,6 @@ unsafe extern "system" fn mouse_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT
     if code == HC_ACTION as i32 && matches!(w as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) {
         reset(); // the caret may have moved: the words kept no longer end at the caret
         CTRLTAP.with(|c| c.borrow_mut().cancel()); // Ctrl+click is not a Ctrl tap
-        DSHIFT.with(|d| *d.borrow_mut() = t::DoubleShift::default()); // Shift+click is not a double Shift
     }
     // SAFETY: passes the event on.
     unsafe { CallNextHookEx(null_mut(), code, w, l) }
@@ -841,15 +822,6 @@ pub fn on_message_l(code: WPARAM, l: LPARAM) {
             if now.saturating_sub(TABLES_AT.with(|t| t.get())) >= 2_000 {
                 TABLES_AT.with(|t| t.set(now));
                 prepare_tables();
-            }
-        }
-        DOUBLE_SHIFT => {
-            // never in JetBrains IDEs, where double Shift opens "Search Everywhere"
-            let fg = target::foreground();
-            let exe = target::exe_of(fg);
-            let jetbrains = (exe.to_ascii_lowercase().ends_with("64.exe") && t::is_code_editor(&exe)) || crate::platform::sys::class_name(fg) == "SunAwtFrame";
-            if !jetbrains && !fullscreen_or_game() {
-                app::convert_now();
             }
         }
         UNDO => undo(),
@@ -898,6 +870,20 @@ pub fn on_message_l(code: WPARAM, l: LPARAM) {
 }
 
 /// A full-screen program (game, video, presentation).
+/// 2.0.2: a double Shift must do nothing here: a JetBrains IDE (double Shift opens « Search
+/// Everywhere ») or a full-screen program / game.
+pub fn double_shift_blocked() -> Option<&'static str> {
+    let fg = target::foreground();
+    let exe = target::exe_of(fg);
+    if (exe.to_ascii_lowercase().ends_with("64.exe") && t::is_code_editor(&exe)) || crate::platform::sys::class_name(fg) == "SunAwtFrame" {
+        Some("JetBrains IDE (its own double Shift)")
+    } else if fullscreen_or_game() {
+        Some("full-screen program or game")
+    } else {
+        None
+    }
+}
+
 fn fullscreen_or_game() -> bool {
     use windows_sys::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
     let mut st = 0;

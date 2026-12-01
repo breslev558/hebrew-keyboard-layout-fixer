@@ -29,9 +29,23 @@ const WM_APP_PENDING: u32 = WM_APP + 4;
 const WM_APP_UPDATE: u32 = WM_APP + 5;
 // 1.8.8: was 5, the same id as indicator::TIMER_TICK, so the automatic update check never ran.
 const TIMER_UPDATE: usize = 10;
+/// 2.0.2: every message of the main window has its own number too (checked when compiling).
+const _: () = {
+    let ids = [WM_APP_TRAY, WM_APP_DONE, WM_APP_SETTINGS, WM_APP_PENDING, WM_APP_UPDATE, WM_APP_WELCOME, WM_APP_TABS_NOTICE, WM_APP_DSHIFT_NOTICE,
+               crate::report::WM_APP_REPORT, crate::typing::WM_APP_TYPING, crate::platform::input::WM_APP_DOUBLE_SHIFT];
+    let mut i = 0;
+    while i < ids.len() {
+        let mut j = i + 1;
+        while j < ids.len() {
+            assert!(ids[i] != ids[j], "two messages of the main window share a number");
+            j += 1;
+        }
+        i += 1;
+    }
+};
 /// 1.8.8: every timer of the main window must have its own id (checked when compiling).
 const _: () = {
-    let ids = [TIMER_RETRY, TIMER_TRAY, TIMER_PAUSE_END, TIMER_POLICY, TIMER_UPDATE, TIMER_HOOKS, TIMER_PROBE,
+    let ids = [TIMER_RETRY, TIMER_TRAY, TIMER_PAUSE_END, TIMER_POLICY, TIMER_UPDATE, TIMER_HOOKS, TIMER_PROBE, TIMER_DSHIFT_NOTICE,
                crate::indicator::TIMER_TICK, crate::indicator::TIMER_SOON, crate::indicator::TIMER_CAPS];
     let mut i = 0;
     while i < ids.len() {
@@ -47,6 +61,8 @@ const _: () = {
 const WM_APP_WELCOME: u32 = WM_APP + 6;
 /// 2.0.0: the "6 tabs" notice (wparam 1: also say that F10 takes the whole line again)
 const WM_APP_TABS_NOTICE: u32 = WM_APP + 9;
+/// 2.0.2: the double Shift notice
+const WM_APP_DSHIFT_NOTICE: u32 = WM_APP + 13;
 /// 2.0.0: the last notification shown next to the icon was the "6 tabs" notice (its click opens
 /// the settings; the other one, a problem report, sends the report)
 static NOTICE_SHOWN: AtomicBool = AtomicBool::new(false);
@@ -72,9 +88,44 @@ pub fn tabs_notice_at_start(file_existed: bool) {
     share_settings();
     if due {
         let h = STATE.with(|s| s.hwnd.get());
+        TABS_PENDING.with(|t| t.set(true));
         // SAFETY: posting a message without pointers to our window (shown once the loop runs).
         unsafe { PostMessageW(h, WM_APP_TABS_NOTICE, last_word as usize, 0) };
     }
+}
+
+/// 2.0.2: at the first start of 2.0.2, double Shift is switched on once (klf_core::settings::
+/// double_shift_migration); a user of an older version who had it off is told how to turn it off.
+/// Nothing changes if the settings file cannot be written (tried again at the next start).
+pub fn double_shift_at_start(file_existed: bool) {
+    let mut u = user_settings();
+    if u.double_shift_default_done {
+        return;
+    }
+    let due = klf_core::settings::double_shift_migration(file_existed, &mut u);
+    if !save_settings(&u) {
+        log("Double Shift: default not switched on (settings.json could not be written)");
+        return;
+    }
+    STATE.with(|s| *s.settings.borrow_mut() = u);
+    share_settings();
+    log("Double Shift: on by default from 2.0.2");
+    // (not said when the administrator imposes it: the user's value does not count then)
+    if due && !locked().double_shift_convert {
+        DSHIFT_NOTICE.with(|d| d.set(true));
+        let h = STATE.with(|s| s.hwnd.get());
+        // SAFETY: posting a message without pointers to our window (shown once the loop runs).
+        unsafe { PostMessageW(h, WM_APP_DSHIFT_NOTICE, 0, 0) };
+    }
+}
+
+thread_local! {
+    /// 2.0.2: the double Shift notice is waiting
+    static DSHIFT_NOTICE: Cell<bool> = const { Cell::new(false) };
+    /// 2.0.2: the "6 tabs" notice is posted and not shown yet
+    static TABS_PENDING: Cell<bool> = const { Cell::new(false) };
+    /// 2.0.2: the timer that brings the double Shift notice after the "6 tabs" notice is set
+    static DSHIFT_TIMER: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Shows the "6 tabs" notice: a Windows notification next to the icon (a bubble if the icon is
@@ -87,6 +138,37 @@ fn show_tabs_notice(last_word: bool) {
         body.push_str(&text_with_key(l, Msg::NoticeLastWord, &key_name()));
     }
     log("Notice shown: the settings are now in 6 tabs");
+    show_notice(&body);
+    // 2.0.2: the double Shift notice comes 15 s later on its own (one notification would be cut at
+    // 255 characters)
+    if DSHIFT_NOTICE.with(|d| d.get()) {
+        DSHIFT_TIMER.with(|t| t.set(true));
+        // SAFETY: our window.
+        unsafe { SetTimer(main_window(), TIMER_DSHIFT_NOTICE, 15_000, None) };
+    }
+}
+
+/// 2.0.2: the double Shift notice (right away, or 15 s after the "6 tabs" notice).
+fn show_double_shift_notice(from_timer: bool) {
+    if from_timer {
+        DSHIFT_TIMER.with(|t| t.set(false));
+        // SAFETY: our window.
+        unsafe { KillTimer(main_window(), TIMER_DSHIFT_NOTICE) };
+    } else if TABS_PENDING.with(|t| t.get()) || DSHIFT_TIMER.with(|t| t.get()) {
+        return; // the "6 tabs" notice is (or was just) shown first; its timer brings this one
+    }
+    if !DSHIFT_NOTICE.with(|d| d.replace(false)) {
+        return;
+    }
+    let l = lang();
+    log("Notice shown: double Shift fixes like the key");
+    show_notice(&text_with_key(l, Msg::NoticeDoubleShift, &key_name()));
+}
+
+/// A Windows notification next to the icon (a bubble if the icon is not there yet); a click on it
+/// opens the settings.
+fn show_notice(body: &str) {
+    let l = lang();
     if STATE.with(|s| s.tray_added.get()) {
         // SAFETY: zeroed is a valid NOTIFYICONDATAW; only the notification fields are changed.
         let ok = unsafe {
@@ -98,7 +180,7 @@ fn show_tabs_notice(last_word: bool) {
             // (not NIIF_RESPECT_QUIET_TIME: the notice is already remembered as shown)
             nid.dwInfoFlags = NIIF_INFO;
             copy_wide(&mut nid.szInfoTitle, text(l, Msg::WindowTitle));
-            copy_wide(&mut nid.szInfo, &body);
+            copy_wide(&mut nid.szInfo, body);
             Shell_NotifyIconW(NIM_MODIFY, &nid) != 0
         };
         if ok {
@@ -106,7 +188,7 @@ fn show_tabs_notice(last_word: bool) {
             return;
         }
     }
-    bubble::show(&body, l.is_rtl(), None, 0, false);
+    bubble::show(body, l.is_rtl(), None, 0, false);
 }
 
 pub fn post_welcome() {
@@ -147,6 +229,8 @@ const TIMER_POLICY: usize = 4;
 const TIMER_HOOKS: usize = 9;
 /// 2.0.1: the verdict of the hook probe, 300 ms after it was sent (one-shot)
 const TIMER_PROBE: usize = 11;
+/// 2.0.2: the double Shift notice, 15 s after the "6 tabs" notice (one-shot)
+const TIMER_DSHIFT_NOTICE: usize = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HotkeyState {
@@ -1205,6 +1289,33 @@ struct Done {
     target: usize,
 }
 
+/// 2.0.2: a double Shift seen by the keyboard hook: a fix like F10, unless paused, the setting is off,
+/// the key box of the settings has the focus, Sticky Keys is on (two Shift taps lock Shift there), or
+/// a JetBrains IDE / a full-screen program or game is in front.
+fn on_double_shift() {
+    let s = settings();
+    // (a remote desktop in front: the keys are its own, as for F10 then)
+    if !s.double_shift_convert || !STATE.with(|st| st.enabled.get()) || settings_ui::hotkey_box_has_focus() || PASSTHROUGH.with(|p| p.get()) {
+        return;
+    }
+    let why = if sticky_keys_on() { Some("Sticky Keys on (double Shift locks Shift there)") } else { crate::typing::double_shift_blocked() };
+    if let Some(why) = why {
+        log(&format!("Double Shift: nothing done ({why})"));
+        return;
+    }
+    log("Double Shift pressed");
+    convert_now();
+}
+
+/// 2.0.2: the Sticky Keys of Windows are on.
+fn sticky_keys_on() -> bool {
+    use windows_sys::Win32::UI::Accessibility::{SKF_STICKYKEYSON, STICKYKEYS};
+    let mut sk = STICKYKEYS { cbSize: std::mem::size_of::<STICKYKEYS>() as u32, dwFlags: 0 };
+    // SAFETY: structure sized and written by Windows.
+    let ok = unsafe { SystemParametersInfoW(SPI_GETSTICKYKEYS, sk.cbSize, &mut sk as *mut STICKYKEYS as *mut core::ffi::c_void, 0) } != 0;
+    ok && sk.dwFlags & SKF_STICKYKEYSON != 0
+}
+
 /// 1.8.1: double Shift (option) converts like the layout key.
 pub fn convert_now() {
     let hwnd = main_window();
@@ -1822,7 +1933,20 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             crate::report::on_result(wparam);
             0
         }
+        crate::platform::input::WM_APP_DOUBLE_SHIFT => {
+            on_double_shift();
+            0
+        }
+        WM_APP_DSHIFT_NOTICE => {
+            show_double_shift_notice(false);
+            0
+        }
+        WM_TIMER if wparam == TIMER_DSHIFT_NOTICE => {
+            show_double_shift_notice(true);
+            0
+        }
         WM_APP_TABS_NOTICE => {
+            TABS_PENDING.with(|t| t.set(false));
             show_tabs_notice(wparam != 0);
             0
         }

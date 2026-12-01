@@ -1,6 +1,7 @@
 ﻿# 2.0.1 : la sonde des crochets bas niveau (fausses alertes « crochet retiré par Windows »).
-# Le programme est lancé avec KLF_TEST_PROBE=1 : il envoie UNE sonde sans soupçon (mouvement de souris
-# de 0 pixel + relâchement de la touche inutilisée 0xE8, marqués) et écrit les crochets qui l'ont vue.
+# Le programme est lancé avec KLF_TEST_PROBE=1 : il envoie, sans soupçon, une sonde par forme de
+# l'événement souris (mouvement 0,0, molette 0, déplacement absolu sur le pointeur, molette horizontale 0),
+# toujours avec le relâchement de la touche inutilisée 0xE8, et écrit les crochets qui l'ont vue.
 # Chaque crochet installé doit l'avoir vue (sinon, sur un vrai PC, chaque sonde « confirmerait » une
 # perte) ; aucune réinstallation ne doit suivre ; la sonde n'est jamais une touche de l'utilisateur.
 $ErrorActionPreference = 'Stop'
@@ -20,19 +21,27 @@ function Journal { $l = @(Get-Content $log -ErrorAction SilentlyContinue); if ($
 $env:KLF_TEST_PROBE = '1'
 Start-Process $exe
 Remove-Item Env:KLF_TEST_PROBE
-$ligne = $null; $t = 0
-while (-not $ligne) {
+# une sonde par forme de l'événement souris (toutes les 5 s) : 4 lignes attendues
+$lignes = @(); $t = 0
+while ($lignes.Count -lt 4) {
   Start-Sleep 1
-  $ligne = Journal | Where-Object { $_ -match 'Hook probe test: expected 0x([0-9a-f]+), seen 0x([0-9a-f]+)' } | Select-Object -First 1
-  if (++$t -gt 30) { Fail 'aucune ligne « Hook probe test » après 30 s' }
+  $lignes = @(Journal | Where-Object { $_ -match 'Hook probe test, mouse form \d' })
+  if (++$t -gt 60) { Fail "seulement $($lignes.Count) ligne(s) « Hook probe test » après 60 s" }
 }
-Write-Host "       $(($ligne -split '\] ', 2)[1])"
-[void]($ligne -match 'expected 0x([0-9a-f]+), seen 0x([0-9a-f]+)')
-$attendu = [Convert]::ToInt32($Matches[1], 16); $vu = [Convert]::ToInt32($Matches[2], 16)
-if (($attendu -band 3) -ne 3) { Fail "les crochets Verr. Maj/clics ne sont pas installés (attendu $attendu)" }
-if (($vu -band $attendu) -ne $attendu) { Fail "un crochet n'a pas vu la sonde (attendu $attendu, vu $vu) : la souris 0,0 ou la touche 0xE8 n'arrive pas" }
-$r = @("OK    sonde : vue par tous les crochets installés (attendu $attendu, vu $vu)")
-if (($attendu -band 12) -eq 12) { $r += 'OK    sonde : crochets de la frappe sondés aussi' } else { $r += "MESURE sonde : crochets de la frappe non installés (attendu $attendu)" }
+$r = @(); $utilisee = $null
+foreach ($l in $lignes) {
+  [void]($l -match 'mouse form (\d) \(([^)]*)\): expected 0x([0-9a-f]+), seen 0x([0-9a-f]+)')
+  $nom = $Matches[2]; $attendu = [Convert]::ToInt32($Matches[3], 16); $vu = [Convert]::ToInt32($Matches[4], 16)
+  $tous = (($vu -band $attendu) -eq $attendu)
+  $r += "MESURE sonde, forme $($Matches[1]) ($nom) : attendu $attendu, vu $vu, $(if ($tous) { 'vue par tous les crochets' } else { 'PAS vue par tous' })"
+  if ($nom -match 'the form used') { $utilisee = @{ attendu = $attendu; vu = $vu; tous = $tous; nom = $nom } }
+}
+$r | ForEach-Object { Write-Host "       $_" }
+if (-not $utilisee) { Fail 'la forme utilisée n''a pas été essayée' }
+if (($utilisee.attendu -band 3) -ne 3) { Fail "les crochets Verr. Maj/clics ne sont pas installés (attendu $($utilisee.attendu))" }
+if (-not $utilisee.tous) { Fail "la forme utilisée ($($utilisee.nom)) n'est pas vue par tous les crochets (attendu $($utilisee.attendu), vu $($utilisee.vu))" }
+$r += "OK    sonde : la forme utilisée ($($utilisee.nom)) est vue par tous les crochets installés"
+if (($utilisee.attendu -band 12) -eq 12) { $r += 'OK    sonde : crochets de la frappe sondés aussi' } else { $r += "MESURE sonde : crochets de la frappe non installés" }
 Start-Sleep 6
 $j = Journal
 if ($j -match 'removed by Windows|missing: installed again') { Fail 'une réinstallation a suivi la sonde' }

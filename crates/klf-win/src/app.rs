@@ -185,8 +185,9 @@ thread_local! {
     /// 2.0.1: a probe sent and not judged yet: (Caps Lock/click hooks suspected, typing hooks
     /// suspected, the probe bits each group must set)
     static PROBE: Cell<Option<ProbeSent>> = const { Cell::new(None) };
-    /// 2.0.1: the Windows test (KLF_TEST_PROBE=1 at start) asks for one probe without suspicion,
-    /// to check that every hook sees it: 0 not read yet, 1 asked, 2 done or not asked
+    /// 2.0.1: the Windows test (KLF_TEST_PROBE=1 at start) asks for probes without suspicion, one
+    /// per form of input::PROBE_KINDS, to check which ones every hook sees: 0 not read yet,
+    /// 1..=n the next form to try, 255 done or not asked
     static PROBE_SELF_TEST: Cell<u8> = const { Cell::new(0) };
     /// 2.0.1: when the last probe was sent (ms), and the journal lines written once an hour
     static PROBE_AT: Cell<Option<u64>> = const { Cell::new(None) };
@@ -204,6 +205,8 @@ struct ProbeSent {
     expect_typing: u32,
     /// the self-test of the Windows test (KLF_TEST_PROBE)
     test: bool,
+    /// the form of the mouse event (input::PROBE_KINDS)
+    kind: u8,
 }
 
 /// 2.0.1: every 5 s (TIMER_HOOKS). Hooks that look lost are no longer reinstalled at once: a probe
@@ -218,18 +221,21 @@ fn hooks_tick(hwnd: HWND) -> bool {
     let (si, st) = (input::suspect(), crate::typing::suspect());
     if PROBE_SELF_TEST.with(|t| t.get()) == 0 {
         let asked = std::env::var("KLF_TEST_PROBE").is_ok_and(|v| v == "1");
-        PROBE_SELF_TEST.with(|t| t.set(if asked { 1 } else { 2 }));
+        PROBE_SELF_TEST.with(|t| t.set(if asked { 1 } else { 255 }));
     }
-    let test = PROBE_SELF_TEST.with(|t| t.get()) == 1;
+    let stage = PROBE_SELF_TEST.with(|t| t.get());
+    let test = (1..=input::PROBE_KINDS.len() as u8).contains(&stage);
     if si || st || test {
         let now = sys_tick();
-        let recent = PROBE_AT.with(|p| p.get()).is_some_and(|t| now.saturating_sub(t) < klf_core::hooks::PROBE_EVERY_MS);
+        // (the test tries one form every 5 s)
+        let recent = !test && PROBE_AT.with(|p| p.get()).is_some_and(|t| now.saturating_sub(t) < klf_core::hooks::PROBE_EVERY_MS);
         if !recent && !busy() && input::may_probe() {
             PROBE_AT.with(|p| p.set(Some(now)));
             let expect = (input::probe_expect(), crate::typing::probe_expect());
-            if input::send_probe() {
-                PROBE_SELF_TEST.with(|t| if test { t.set(2) });
-                PROBE.with(|p| p.set(Some(ProbeSent { input: si, typing: st, expect_input: expect.0, expect_typing: expect.1, test })));
+            let kind = if test { input::PROBE_KINDS[stage as usize - 1].0 } else { input::PROBE_MOUSE };
+            if input::send_probe_kind(kind) {
+                PROBE_SELF_TEST.with(|t| if test { t.set(if stage as usize >= input::PROBE_KINDS.len() { 255 } else { stage + 1 }) });
+                PROBE.with(|p| p.set(Some(ProbeSent { input: si, typing: st, expect_input: expect.0, expect_typing: expect.1, test, kind })));
                 // SAFETY: our window.
                 unsafe { SetTimer(hwnd, TIMER_PROBE, klf_core::hooks::PROBE_WAIT_MS, None) };
             } else if PROBE_LOG.with(|l| l.borrow_mut().1.due(now, 3_600_000)) {
@@ -246,10 +252,12 @@ fn hooks_verdict(hwnd: HWND) {
     use klf_core::hooks::lost;
     // SAFETY: our window.
     unsafe { KillTimer(hwnd, TIMER_PROBE) };
-    let Some(ProbeSent { input: si, typing: st, expect_input: ei, expect_typing: et, test }) = PROBE.with(|p| p.take()) else { return };
+    let Some(ProbeSent { input: si, typing: st, expect_input: ei, expect_typing: et, test, kind }) = PROBE.with(|p| p.take()) else { return };
     let seen = crate::platform::input::probe_seen();
     if test {
-        log(&format!("Hook probe test: expected {:#x}, seen {:#x}", ei | et, seen));
+        let name = crate::platform::input::PROBE_KINDS.iter().find(|k| k.0 == kind).map_or("?", |k| k.1);
+        let used = if kind == crate::platform::input::PROBE_MOUSE { ", the form used" } else { "" };
+        log(&format!("Hook probe test, mouse form {kind} ({name}{used}): expected {:#x}, seen {:#x}", ei | et, seen));
     }
     let (lost_i, lost_t) = (lost(si, ei, seen), lost(st, et, seen));
     if ((si && !lost_i) || (st && !lost_t)) && PROBE_LOG.with(|l| l.borrow_mut().0.due(sys_tick(), 3_600_000)) {

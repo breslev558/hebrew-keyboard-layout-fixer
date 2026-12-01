@@ -403,19 +403,46 @@ pub fn is_probe(flags_injected: bool, extra: usize) -> bool {
     flags_injected && extra == PROBE_MARK
 }
 
-/// One mouse move of 0,0 (relative: the pointer does not move) and the key-up of an unassigned
-/// key, both marked, in ONE SendInput. true = Windows took both.
-pub fn send_probe() -> bool {
+/// 2.0.1: the mouse part of the probe. The Windows test showed that a relative move of 0,0 never
+/// reaches the low-level mouse hooks (Windows drops a move without movement): other harmless forms
+/// are tried by the test (`PROBE_KINDS`), the one used is `PROBE_MOUSE`.
+pub const PROBE_KINDS: [(u8, &str); 4] = [(1, "relative move 0,0"), (2, "wheel 0"), (3, "absolute move to the pointer"), (4, "horizontal wheel 0")];
+pub const PROBE_MOUSE: u8 = 2;
+
+fn probe_mouse_input(kind: u8) -> INPUT {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN};
+    let (mut dx, mut dy, mut flags) = (0i32, 0i32, MOUSEEVENTF_MOVE);
+    match kind {
+        2 => flags = MOUSEEVENTF_WHEEL,
+        3 => {
+            let mut p = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+            // SAFETY: point written; metrics have no pointers.
+            unsafe {
+                GetCursorPos(&mut p);
+                let (vx, vy) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
+                let (vw, vh) = (GetSystemMetrics(SM_CXVIRTUALSCREEN).max(2), GetSystemMetrics(SM_CYVIRTUALSCREEN).max(2));
+                // centre of the pixel, on the 0..65535 scale of the virtual desktop
+                dx = (((p.x - vx) as i64 * 65_536 + 32_768) / vw as i64) as i32;
+                dy = (((p.y - vy) as i64 * 65_536 + 32_768) / vh as i64) as i32;
+            }
+            flags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+        }
+        4 => flags = MOUSEEVENTF_HWHEEL,
+        _ => {}
+    }
+    INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx, dy, mouseData: 0, dwFlags: flags, time: 0, dwExtraInfo: PROBE_MARK } } }
+}
+
+/// The probe: the mouse event of form `kind` (`PROBE_MOUSE` in use; the Windows test tries each of
+/// `PROBE_KINDS`) and the key-up of an unassigned key, both marked, in ONE SendInput. true = Windows
+/// took both.
+pub fn send_probe_kind(kind: u8) -> bool {
     PROBE_SEEN.store(0, std::sync::atomic::Ordering::SeqCst);
-    let mouse = INPUT {
-        r#type: INPUT_MOUSE,
-        Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: 0, dy: 0, mouseData: 0, dwFlags: MOUSEEVENTF_MOVE, time: 0, dwExtraInfo: PROBE_MARK } },
-    };
     let key_up = INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: PROBE_VK, wScan: 0, dwFlags: KEYEVENTF_KEYUP, time: 0, dwExtraInfo: PROBE_MARK } },
     };
-    let inputs = [mouse, key_up];
+    let inputs = [probe_mouse_input(kind), key_up];
     // SAFETY: valid array, correct structure size (a key-up alone never leaves a key "stuck").
     unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32) as usize == inputs.len() }
 }

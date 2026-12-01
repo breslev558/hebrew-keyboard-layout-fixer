@@ -3,8 +3,8 @@
 //! the secure desktop (lock screen, UAC, Ctrl+Alt+Del), a locked or disconnected session, or
 //! another hook that eats keys gives the same picture while our hooks are fine (about 500 false
 //! alerts in 3 weeks on one PC, and the safety brake set off for nothing). The suspicion is now
-//! confirmed by a probe: one injected event of each kind (mouse move of 0,0 and the key-up of an
-//! unassigned key, both marked), which every hook still in place sees within a few milliseconds.
+//! confirmed by a probe: one injected event of each kind (a mouse wheel turn of 0 and the key-up of
+//! an unassigned key, both marked; a relative move of 0,0 never reaches the hooks), which every hook still in place sees within a few milliseconds.
 //! A group of hooks is reinstalled only when one of its hooks did NOT see its probe (and only that
 //! counts for the safety brake).
 

@@ -411,7 +411,35 @@ pub const PROBE_KINDS: [(u8, &str); 4] = [(1, "relative move 0,0"), (2, "wheel 0
 /// (the Windows test of 01/12: forms 1, 2 and 4 never reach the low-level mouse hooks, form 3 does)
 pub const PROBE_MOUSE: u8 = 3;
 
-fn probe_mouse_input(kind: u8) -> INPUT {
+/// 2.0.1: the mouse part of the probe may be sent now: no button held (a drag would
+/// see the pointer pulled back), the pointer shown and not confined (a game or a full-screen capture
+/// could take an absolute move as a jump), and no input in the last 250 ms (the user moving the
+/// mouse between the reading of the pointer and the probe). Otherwise the probe is the key alone,
+/// and only the keyboard hooks are judged.
+pub fn probe_mouse_ok() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClipCursor, GetCursorInfo, GetSystemMetrics, CURSORINFO, CURSOR_SHOWING, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN};
+    if mouse_held() || last_input_tick().is_none_or(|t| tick32().wrapping_sub(t) < 250) {
+        return false;
+    }
+    // SAFETY: structures sized and written by Windows; metrics have no pointers.
+    unsafe {
+        let mut ci: CURSORINFO = std::mem::zeroed();
+        ci.cbSize = std::mem::size_of::<CURSORINFO>() as u32;
+        if GetCursorInfo(&mut ci) == 0 || ci.flags & CURSOR_SHOWING == 0 {
+            return false;
+        }
+        let mut clip = windows_sys::Win32::Foundation::RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        if GetClipCursor(&mut clip) == 0 {
+            return false;
+        }
+        let (vx, vy) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
+        let (vw, vh) = (GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN));
+        clip.left <= vx && clip.top <= vy && clip.right >= vx + vw && clip.bottom >= vy + vh
+    }
+}
+
+/// The mouse event of form `kind`; None when the pointer cannot be read (form 3: never a move to 0,0).
+fn probe_mouse_input(kind: u8) -> Option<INPUT> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN};
     let (mut dx, mut dy, mut flags) = (0i32, 0i32, MOUSEEVENTF_MOVE);
     match kind {
@@ -420,7 +448,9 @@ fn probe_mouse_input(kind: u8) -> INPUT {
             let mut p = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
             // SAFETY: point written; metrics have no pointers.
             unsafe {
-                GetCursorPos(&mut p);
+                if GetCursorPos(&mut p) == 0 {
+                    return None;
+                }
                 let (vx, vy) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
                 let (vw, vh) = (GetSystemMetrics(SM_CXVIRTUALSCREEN).max(2), GetSystemMetrics(SM_CYVIRTUALSCREEN).max(2));
                 // centre of the pixel, on the 0..65535 scale of the virtual desktop
@@ -432,21 +462,27 @@ fn probe_mouse_input(kind: u8) -> INPUT {
         4 => flags = MOUSEEVENTF_HWHEEL,
         _ => {}
     }
-    INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx, dy, mouseData: 0, dwFlags: flags, time: 0, dwExtraInfo: PROBE_MARK } } }
+    Some(INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx, dy, mouseData: 0, dwFlags: flags, time: 0, dwExtraInfo: PROBE_MARK } } })
 }
 
 /// The probe: the mouse event of form `kind` (`PROBE_MOUSE` in use; the Windows test tries each of
 /// `PROBE_KINDS`) and the key-up of an unassigned key, both marked, in ONE SendInput. true = Windows
 /// took both.
-pub fn send_probe_kind(kind: u8) -> bool {
+/// `with_mouse` false: the key-up alone. Returns whether the mouse event went too (Some(false):
+/// the key alone, only the keyboard hooks can be judged), None if Windows refused the probe.
+pub fn send_probe_kind(kind: u8, with_mouse: bool) -> Option<bool> {
     PROBE_SEEN.store(0, std::sync::atomic::Ordering::SeqCst);
     let key_up = INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: PROBE_VK, wScan: 0, dwFlags: KEYEVENTF_KEYUP, time: 0, dwExtraInfo: PROBE_MARK } },
     };
-    let inputs = [probe_mouse_input(kind), key_up];
-    // SAFETY: valid array, correct structure size (a key-up alone never leaves a key "stuck").
-    unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32) as usize == inputs.len() }
+    let mouse = if with_mouse { probe_mouse_input(kind) } else { None };
+    let mut inputs = Vec::with_capacity(2);
+    inputs.extend(mouse);
+    inputs.push(key_up);
+    // SAFETY: valid slice, correct structure size (a key-up alone never leaves a key "stuck").
+    let ok = unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32) as usize == inputs.len() };
+    ok.then_some(mouse.is_some())
 }
 
 /// 2.0.1: the session is locked or disconnected (WM_WTSSESSION_CHANGE): no probe then.

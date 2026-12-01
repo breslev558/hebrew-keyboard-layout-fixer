@@ -231,9 +231,15 @@ fn hooks_tick(hwnd: HWND) -> bool {
         let recent = !test && PROBE_AT.with(|p| p.get()).is_some_and(|t| now.saturating_sub(t) < klf_core::hooks::PROBE_EVERY_MS);
         if !recent && !busy() && input::may_probe() {
             PROBE_AT.with(|p| p.set(Some(now)));
-            let expect = (input::probe_expect(), crate::typing::probe_expect());
+            let mut expect = (input::probe_expect(), crate::typing::probe_expect());
             let kind = if test { input::PROBE_KINDS[stage as usize - 1].0 } else { input::PROBE_MOUSE };
-            if input::send_probe_kind(kind) {
+            // (the self-test always probes the mouse too: it checks what reaches the hooks)
+            if let Some(with_mouse) = input::send_probe_kind(kind, test || input::probe_mouse_ok()) {
+                if !with_mouse {
+                    // the key alone: only the keyboard hooks are judged this time
+                    let keys = klf_core::hooks::SEEN_CAPS_KEY | klf_core::hooks::SEEN_TYPING_KEY;
+                    expect = (expect.0 & keys, expect.1 & keys);
+                }
                 PROBE_SELF_TEST.with(|t| if test { t.set(if stage as usize >= input::PROBE_KINDS.len() { 255 } else { stage + 1 }) });
                 PROBE.with(|p| p.set(Some(ProbeSent { input: si, typing: st, expect_input: expect.0, expect_typing: expect.1, test, kind })));
                 // SAFETY: our window.

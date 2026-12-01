@@ -31,7 +31,7 @@ const WM_APP_UPDATE: u32 = WM_APP + 5;
 const TIMER_UPDATE: usize = 10;
 /// 1.8.8: every timer of the main window must have its own id (checked when compiling).
 const _: () = {
-    let ids = [TIMER_RETRY, TIMER_TRAY, TIMER_PAUSE_END, TIMER_POLICY, TIMER_UPDATE, TIMER_HOOKS,
+    let ids = [TIMER_RETRY, TIMER_TRAY, TIMER_PAUSE_END, TIMER_POLICY, TIMER_UPDATE, TIMER_HOOKS, TIMER_PROBE,
                crate::indicator::TIMER_TICK, crate::indicator::TIMER_SOON, crate::indicator::TIMER_CAPS];
     let mut i = 0;
     while i < ids.len() {
@@ -145,6 +145,8 @@ const TIMED_PAUSE_MS: u32 = 10 * 60 * 1000;
 /// The administrator's settings are read again every 60 s (an administration tool writes them without a notice).
 const TIMER_POLICY: usize = 4;
 const TIMER_HOOKS: usize = 9;
+/// 2.0.1: the verdict of the hook probe, 300 ms after it was sent (one-shot)
+const TIMER_PROBE: usize = 11;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HotkeyState {
@@ -180,6 +182,83 @@ thread_local! {
     static LAST_FG: Cell<usize> = const { Cell::new(0) };
     /// 1.8.5: a keyboard hook removed by Windows could not be put back (alert on the icon)
     static HOOK_LOST: Cell<bool> = const { Cell::new(false) };
+    /// 2.0.1: a probe sent and not judged yet: (Caps Lock/click hooks suspected, typing hooks
+    /// suspected, the probe bits each group must set)
+    static PROBE: Cell<Option<ProbeSent>> = const { Cell::new(None) };
+    /// 2.0.1: the Windows test (KLF_TEST_PROBE=1 at start) asks for one probe without suspicion,
+    /// to check that every hook sees it: 0 not read yet, 1 asked, 2 done or not asked
+    static PROBE_SELF_TEST: Cell<u8> = const { Cell::new(0) };
+    /// 2.0.1: when the last probe was sent (ms), and the journal lines written once an hour
+    static PROBE_AT: Cell<Option<u64>> = const { Cell::new(None) };
+    static PROBE_LOG: RefCell<(klf_core::hooks::Every, klf_core::hooks::Every)> = const { RefCell::new((klf_core::hooks::Every::new(), klf_core::hooks::Every::new())) };
+}
+
+/// 2.0.1: a probe sent and not judged yet.
+#[derive(Clone, Copy)]
+struct ProbeSent {
+    /// Caps Lock/click hooks suspected, typing hooks suspected
+    input: bool,
+    typing: bool,
+    /// the probe bits each group must set
+    expect_input: u32,
+    expect_typing: u32,
+    /// the self-test of the Windows test (KLF_TEST_PROBE)
+    test: bool,
+}
+
+/// 2.0.1: every 5 s (TIMER_HOOKS). Hooks that look lost are no longer reinstalled at once: a probe
+/// is sent (`input::send_probe`) and judged 300 ms later (TIMER_PROBE, `hooks_verdict`); only a
+/// hook that did not see it is put back. Never while the session is locked or disconnected, while
+/// the input goes to the secure desktop, during a conversion, or more than once every 30 s.
+fn hooks_tick(hwnd: HWND) -> bool {
+    use crate::platform::input;
+    if PROBE.with(|p| p.get()).is_some() {
+        return !HOOK_LOST.with(|h| h.get()); // the verdict comes in a moment: nothing changes
+    }
+    let (si, st) = (input::suspect(), crate::typing::suspect());
+    if PROBE_SELF_TEST.with(|t| t.get()) == 0 {
+        let asked = std::env::var("KLF_TEST_PROBE").is_ok_and(|v| v == "1");
+        PROBE_SELF_TEST.with(|t| t.set(if asked { 1 } else { 2 }));
+    }
+    let test = PROBE_SELF_TEST.with(|t| t.get()) == 1;
+    if si || st || test {
+        let now = sys_tick();
+        let recent = PROBE_AT.with(|p| p.get()).is_some_and(|t| now.saturating_sub(t) < klf_core::hooks::PROBE_EVERY_MS);
+        if !recent && !busy() && input::may_probe() {
+            PROBE_AT.with(|p| p.set(Some(now)));
+            let expect = (input::probe_expect(), crate::typing::probe_expect());
+            if input::send_probe() {
+                PROBE_SELF_TEST.with(|t| if test { t.set(2) });
+                PROBE.with(|p| p.set(Some(ProbeSent { input: si, typing: st, expect_input: expect.0, expect_typing: expect.1, test })));
+                // SAFETY: our window.
+                unsafe { SetTimer(hwnd, TIMER_PROBE, klf_core::hooks::PROBE_WAIT_MS, None) };
+            } else if PROBE_LOG.with(|l| l.borrow_mut().1.due(now, 3_600_000)) {
+                log("Hook check: the probe could not be sent, nothing reinstalled (written once an hour)");
+            }
+        }
+    }
+    // (only the "wanted but absent" hooks and the end of the safety brake are handled here)
+    input::check_hooks(false) & crate::typing::check_hooks(false)
+}
+
+/// 2.0.1: the verdict of the probe (TIMER_PROBE).
+fn hooks_verdict(hwnd: HWND) {
+    use klf_core::hooks::lost;
+    // SAFETY: our window.
+    unsafe { KillTimer(hwnd, TIMER_PROBE) };
+    let Some(ProbeSent { input: si, typing: st, expect_input: ei, expect_typing: et, test }) = PROBE.with(|p| p.take()) else { return };
+    let seen = crate::platform::input::probe_seen();
+    if test {
+        log(&format!("Hook probe test: expected {:#x}, seen {:#x}", ei | et, seen));
+    }
+    let (lost_i, lost_t) = (lost(si, ei, seen), lost(st, et, seen));
+    if ((si && !lost_i) || (st && !lost_t)) && PROBE_LOG.with(|l| l.borrow_mut().0.due(sys_tick(), 3_600_000)) {
+        log("Hook check: input not seen by the hooks for a while (secure desktop, lock, another program?), but they answered the probe: false alarm, nothing reinstalled (written once an hour)");
+    }
+    let ok = crate::platform::input::check_hooks(lost_i) & crate::typing::check_hooks(lost_t);
+    if HOOK_LOST.with(|h| h.replace(!ok)) != !ok {
+        update_tray();
+    }
 }
 
 /// 1.8.2: grey tray icon while the typing help sleeps in the foreground window. `None`: the
@@ -581,12 +660,12 @@ fn register_case_hotkey() {
     let vk = key_to_vk(s.case_hotkey_key);
     // SAFETY: our window, on its own thread.
     // SAFETY: our window, on its own thread.
-    let ok = vk != 0 && unsafe { RegisterHotKey(hwnd, HOTKEY_CASE_ID, s.case_hotkey_modifiers | MOD_NOREPEAT, vk) } != 0;
+    // 2.0.1: the error is read IN the same expression as the call (a thread-local access in
+    // between, TlsGetValue, resets it to 0: "error 0" in the journals)
+    let (ok, err) = registered_or_error(hwnd, HOTKEY_CASE_ID, s.case_hotkey_modifiers, vk);
     CASE_OK.with(|c| c.set(ok));
     // (with or without modifier: the repeats of its key held down are never "keys typed")
     crate::platform::input::set_case_hotkey_vk(if ok { vk } else { 0 }, s.case_hotkey_modifiers);
-    // SAFETY: right after the call (meaningless when vk == 0, then 0 is written).
-    let err = if ok || vk == 0 { 0 } else { unsafe { GetLastError() } };
     // written once per state change (the retry timer calls this every 30 s)
     let state = if ok { 0 } else { err.max(1) };
     if CASE_STATE.with(|c| c.replace(state)) != state {
@@ -600,19 +679,23 @@ fn register_case_hotkey() {
 
 pub fn register_hotkey() -> bool {
     if PASSTHROUGH.with(|p| p.get()) {
+        HOTKEY_FAIL.with(|h| h.set(None)); // 2.0.1: a failure streak ends here too
         return true; // a remote desktop is in front: taken again when it is left
     }
     let s = settings();
     let hwnd = STATE.with(|st| st.hwnd.get());
     let vk = key_to_vk(s.hotkey_key);
+    // 2.0.1: another key chosen: a new failure streak (its 2 minutes and its bubble start again)
+    if HOTKEY_FAIL.with(|h| h.get()).is_some_and(|f| f.key != (vk, s.hotkey_modifiers)) {
+        HOTKEY_FAIL.with(|h| h.set(None));
+    }
     register_case_hotkey();
     if !crate::platform::input::watch_caps_lock() {
         log("Caps Lock presses cannot be followed: Caps Lock will be left as it is after F9");
     }
     // SAFETY: our window, on its own thread (unregistered first: never kept twice).
     unsafe { UnregisterHotKey(hwnd, HOTKEY_ID) };
-    // SAFETY: our window, on its own thread.
-    let ok = vk != 0 && unsafe { RegisterHotKey(hwnd, HOTKEY_ID, s.hotkey_modifiers | MOD_NOREPEAT, vk) } != 0;
+    let (ok, err) = registered_or_error(hwnd, HOTKEY_ID, s.hotkey_modifiers, vk);
     // 1.8.5: its own presses are left out of the "other keys" count when the key is really ours
     // (registered); 1.9.4: with its modifiers (the key alone stays a key typed by the user)
     crate::platform::input::set_hotkey_vk(if ok { vk } else { 0 }, s.hotkey_modifiers);
@@ -627,15 +710,33 @@ pub fn register_hotkey() -> bool {
                 SetTimer(hwnd, TIMER_RETRY, 30_000, None);
             }
         }
+        if let Some(f) = HOTKEY_FAIL.with(|h| h.take()) {
+            log(&format!("Hotkey registered after {} failed tries ({} s)", f.tries, sys_tick().saturating_sub(f.since) / 1000));
+        }
         log(&format!("Hotkey registered: {}", s.hotkey_description()));
     } else {
-        // SAFETY: GetLastError right after the call.
-        let err = unsafe { GetLastError() };
+        // 2.0.1: written at the first failure, when the error changes, then every 30 minutes with
+        // the number of tries (259 lines in 2 h 15 on 08/11); a bubble once after 2 minutes
         let why = match err {
             1409 => " = key already used by another program",
+            0 if vk == 0 => " = no key chosen",
+            5 => " = access denied (secure desktop or another session?)",
             _ => "",
         };
-        log(&format!("Hotkey registration failed: error {err}{why} (retry every 30 s)"));
+        let now = sys_tick();
+        let mut f = HOTKEY_FAIL.with(|h| h.get()).unwrap_or(HotkeyFail { key: (vk, s.hotkey_modifiers), since: now, err: u32::MAX, tries: 0, logged_at: 0, bubbled: false });
+        f.tries += 1;
+        if f.err != err || now.saturating_sub(f.logged_at) >= 30 * 60_000 {
+            log(&format!("Hotkey registration failed: error {err}{why} (retry every 30 s; try {})", f.tries));
+            f.err = err;
+            f.logged_at = now;
+        }
+        if !f.bubbled && now.saturating_sub(f.since) >= 120_000 {
+            f.bubbled = true;
+            log("Hotkey still not registered after 2 minutes: bubble shown (grey icon)");
+            announce_hotkey_unavailable();
+        }
+        HOTKEY_FAIL.with(|h| h.set(Some(f)));
         // another program may hold F10 at logon: retry every 30 s
         // SAFETY: our window.
         unsafe {
@@ -644,6 +745,36 @@ pub fn register_hotkey() -> bool {
     }
     update_tray();
     ok
+}
+
+/// 2.0.1: the failed registrations of F10 in a row (journal and bubble, see `register_hotkey`).
+#[derive(Clone, Copy)]
+struct HotkeyFail {
+    /// the key and modifiers tried
+    key: (u32, u32),
+    since: u64,
+    err: u32,
+    tries: u32,
+    logged_at: u64,
+    bubbled: bool,
+}
+thread_local! {
+    static HOTKEY_FAIL: Cell<Option<HotkeyFail>> = const { Cell::new(None) };
+}
+
+/// 2.0.1: RegisterHotKey, and on failure GetLastError read right after it (nothing in between).
+fn registered_or_error(hwnd: HWND, id: i32, mods: u32, vk: u32) -> (bool, u32) {
+    if vk == 0 {
+        return (false, 0);
+    }
+    // SAFETY: our window, on its own thread; GetLastError right after the call.
+    unsafe {
+        if RegisterHotKey(hwnd, id, mods | MOD_NOREPEAT, vk) != 0 {
+            (true, 0)
+        } else {
+            (false, GetLastError())
+        }
+    }
 }
 
 /// Is this hotkey free? Tried with a temporary id, then released at once.
@@ -1647,10 +1778,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             refresh_terminal_watch(true); // 1.9.5: a missed foreground event is caught up
             // 1.8.5: hooks removed by Windows are put back; an alert on the icon if they cannot be
             forget_quick_if_old();
-            let ok = crate::platform::input::check_hooks() & crate::typing::check_hooks();
+            let ok = hooks_tick(hwnd);
             if HOOK_LOST.with(|h| h.replace(!ok)) != !ok {
                 update_tray();
             }
+            0
+        }
+        WM_TIMER if wparam == TIMER_PROBE => {
+            hooks_verdict(hwnd);
             0
         }
         WM_TIMER if wparam == TIMER_UPDATE => {
@@ -1711,6 +1846,15 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             // sleep, lock, user switch: the words kept are forgotten (not for a battery change)
             let suspend = msg == WM_POWERBROADCAST && wparam == PBT_APMSUSPEND as usize;
             let away = msg == WM_WTSSESSION_CHANGE && matches!(wparam as u32, 2 | 4 | 7); // console/remote disconnect, lock
+            // 2.0.1: no hook probe while the session is locked or disconnected (its input goes
+            // to the secure desktop, never to our hooks); back on unlock / connect (1, 3, 8)
+            if msg == WM_WTSSESSION_CHANGE {
+                match wparam as u32 {
+                    2 | 4 | 7 => crate::platform::input::set_session_away(true),
+                    1 | 3 | 8 => crate::platform::input::set_session_away(false),
+                    _ => {}
+                }
+            }
             if suspend || away {
                 crate::typing::reset();
                 crate::platform::input::terminal_reset(); // 1.9.5

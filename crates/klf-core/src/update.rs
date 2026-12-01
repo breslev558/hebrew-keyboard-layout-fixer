@@ -264,7 +264,7 @@ mod tests {
         let i = parse_update_file(&update_file_text("2.0.0", 700_000, &"a".repeat(64))).unwrap();
         let r = parse_release(&json("v2.0.0", 700_000, false)).unwrap();
         assert!(update_info_ok(&i, &r, v199));
-        assert_eq!(crate::VERSION, "2.0.0");
+        assert_eq!(crate::VERSION, "2.0.1");
     }
 
     #[test]

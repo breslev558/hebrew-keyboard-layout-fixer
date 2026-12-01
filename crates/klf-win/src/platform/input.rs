@@ -225,6 +225,11 @@ fn down(vk: u16) -> bool {
     (unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000) != 0
 }
 
+/// 2.0.1: a mouse button (left, right, middle, side buttons) is held down now.
+pub fn mouse_held() -> bool {
+    [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2].iter().any(|k| down(*k))
+}
+
 /// 1.9.4: the key or button the user holds down NOW (bit 15 only), named for the journal: mouse
 /// buttons, Tab, Enter, arrows, Page Up/Down. `hotkey_vk` is left out.
 pub fn held_now(hotkey_vk: u16) -> Option<&'static str> {
@@ -323,20 +328,42 @@ pub fn foreground_hides_input() -> bool {
     fg.is_null() || crate::platform::target::info(fg).elevated == Some(true)
 }
 
+/// 2.0.1: the Caps Lock / click hooks look lost (no event for a while although the session had
+/// input) and that input may have been ours to see: to be confirmed by the probe (`send_probe`).
+pub fn suspect() -> bool {
+    use std::sync::atomic::Ordering::SeqCst;
+    CAPS_HOOK_ON.load(SeqCst) && hook_lost(LAST_EVENT.load(SeqCst)) && !foreground_hides_input()
+}
+
+/// 2.0.1: the probe bits these hooks must set when alive (only the hooks installed).
+pub fn probe_expect() -> u32 {
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut e = 0;
+    if CAPS_HOOK_ON.load(SeqCst) {
+        e |= klf_core::hooks::SEEN_CAPS_KEY;
+    }
+    if CLICK_HOOK_ON.load(SeqCst) {
+        e |= klf_core::hooks::SEEN_CLICK_MOUSE;
+    }
+    e
+}
+
 /// The Caps Lock / click hooks are reinstalled if Windows removed them (at most every 30 s).
-/// false = could not.
-pub fn check_hooks() -> bool {
+/// 2.0.1: only when the probe CONFIRMED the loss (`confirmed_lost`), or when they are wanted but
+/// absent (a reinstall failed). false = could not.
+pub fn check_hooks(confirmed_lost: bool) -> bool {
     use std::sync::atomic::Ordering::SeqCst;
     use windows_sys::Win32::UI::WindowsAndMessaging::UnhookWindowsHookEx;
     static LAST_FIX: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     // wanted but absent (a reinstall failed): still an alert, tried again every 30 s
     let absent = WANTED.load(SeqCst) && !CAPS_HOOK_ON.load(SeqCst);
-    if !absent && (!CAPS_HOOK_ON.load(SeqCst) || !hook_lost(LAST_EVENT.load(SeqCst)) || foreground_hides_input()) {
+    if !absent && !confirmed_lost {
         return true;
     }
     let now = tick32();
     let last = LAST_FIX.load(SeqCst);
-    if last != 0 && now.wrapping_sub(last) < 30_000 {
+    // (a loss confirmed by the probe is repaired at once: the probe itself comes at most every 30 s)
+    if !confirmed_lost && last != 0 && now.wrapping_sub(last) < 30_000 {
         return !absent; // repaired less than 30 s ago: not again yet (never a loop)
     }
     LAST_FIX.store(now, SeqCst);
@@ -349,8 +376,77 @@ pub fn check_hooks() -> bool {
     CAPS_HOOK_ON.store(false, SeqCst);
     CLICK_HOOK_ON.store(false, SeqCst);
     LAST_EVENT.store(tick32(), SeqCst);
-    crate::util::log("Keyboard hook (Caps Lock, clicks) removed by Windows: put back");
+    crate::util::log(if absent { "Keyboard hook (Caps Lock, clicks) missing: installed again" } else { "Keyboard hook (Caps Lock, clicks) removed by Windows (confirmed: the probe was not seen): put back" });
     watch_caps_lock()
+}
+
+// ---- 2.0.1: probe of the low-level hooks (see klf_core::hooks) ----
+
+/// mark of the probe events (dwExtraInfo): seen by our hooks, never counted as the user's input
+pub const PROBE_MARK: usize = 0x4B4C_4650; // "KLFP"
+/// an unassigned virtual key: its lone key-up is ignored by programs
+const PROBE_VK: u16 = 0xE8;
+static PROBE_SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// (hooks) this hook saw the probe
+pub fn note_probe(bit: u32) {
+    PROBE_SEEN.fetch_or(bit, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// the probe bits set since the last `send_probe`
+pub fn probe_seen() -> u32 {
+    PROBE_SEEN.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// (hooks) an event injected with the probe mark
+pub fn is_probe(flags_injected: bool, extra: usize) -> bool {
+    flags_injected && extra == PROBE_MARK
+}
+
+/// One mouse move of 0,0 (relative: the pointer does not move) and the key-up of an unassigned
+/// key, both marked, in ONE SendInput. true = Windows took both.
+pub fn send_probe() -> bool {
+    PROBE_SEEN.store(0, std::sync::atomic::Ordering::SeqCst);
+    let mouse = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: 0, dy: 0, mouseData: 0, dwFlags: MOUSEEVENTF_MOVE, time: 0, dwExtraInfo: PROBE_MARK } },
+    };
+    let key_up = INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: PROBE_VK, wScan: 0, dwFlags: KEYEVENTF_KEYUP, time: 0, dwExtraInfo: PROBE_MARK } },
+    };
+    let inputs = [mouse, key_up];
+    // SAFETY: valid array, correct structure size (a key-up alone never leaves a key "stuck").
+    unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32) as usize == inputs.len() }
+}
+
+/// 2.0.1: the session is locked or disconnected (WM_WTSSESSION_CHANGE): no probe then.
+static SESSION_AWAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn set_session_away(away: bool) {
+    SESSION_AWAY.store(away, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// 2.0.1: the desktop that receives the input is the user's ("Default"), not the secure desktop
+/// (lock screen, UAC, Ctrl+Alt+Del: it cannot even be opened from here).
+pub fn input_desktop_is_default() -> bool {
+    use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, DESKTOP_READOBJECTS, UOI_NAME};
+    // SAFETY: handle closed below; the name buffer is sized in bytes.
+    unsafe {
+        let h = OpenInputDesktop(0, 0, DESKTOP_READOBJECTS);
+        if h.is_null() {
+            return false;
+        }
+        let mut name = [0u16; 64];
+        let mut need = 0u32;
+        let ok = GetUserObjectInformationW(h as _, UOI_NAME, name.as_mut_ptr() as *mut core::ffi::c_void, std::mem::size_of_val(&name) as u32, &mut need) != 0;
+        CloseDesktop(h);
+        ok && crate::util::from_wide(&name).eq_ignore_ascii_case("Default")
+    }
+}
+
+/// 2.0.1: a probe may be sent now: session here, input desktop ours, nothing being typed by us.
+pub fn may_probe() -> bool {
+    !SESSION_AWAY.load(std::sync::atomic::Ordering::SeqCst) && !typing_in_progress() && input_desktop_is_default()
 }
 
 /// 1.8.7: the last key the user pressed (the hotkey and modifiers aside) typed a character, and no
@@ -405,8 +501,18 @@ pub fn input_since(since: u32) -> Option<&'static str> {
 }
 
 unsafe extern "system" fn click_hook(code: i32, wp: usize, lp: isize) -> isize {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{CallNextHookEx, MSLLHOOKSTRUCT, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CallNextHookEx, LLMHF_INJECTED, MSLLHOOKSTRUCT, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN};
     LAST_EVENT.store(tick32(), std::sync::atomic::Ordering::Relaxed);
+    if code >= 0 {
+        // SAFETY: for code >= 0, lp points to a MSLLHOOKSTRUCT (contract of WH_MOUSE_LL).
+        let m = unsafe { &*(lp as *const MSLLHOOKSTRUCT) };
+        // 2.0.1: the probe: noted, nothing else (never a click, never the user's input)
+        if is_probe(m.flags & LLMHF_INJECTED != 0, m.dwExtraInfo) {
+            note_probe(klf_core::hooks::SEEN_CLICK_MOUSE);
+            // SAFETY: passes the event on unchanged.
+            return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wp, lp) };
+        }
+    }
     if code >= 0 && matches!(wp as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) {
         // SAFETY: for code >= 0, lp points to a MSLLHOOKSTRUCT (contract of WH_MOUSE_LL).
         let m = unsafe { &*(lp as *const MSLLHOOKSTRUCT) };
@@ -596,6 +702,16 @@ unsafe extern "system" fn caps_hook(code: i32, wp: usize, lp: isize) -> isize {
     use windows_sys::Win32::UI::WindowsAndMessaging::{CallNextHookEx, KBDLLHOOKSTRUCT, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP};
     // trivial on purpose: a slow hook is skipped, then removed, by Windows
     LAST_EVENT.store(tick32(), std::sync::atomic::Ordering::Relaxed);
+    if code >= 0 {
+        // SAFETY: for code >= 0, lp points to a KBDLLHOOKSTRUCT (contract of WH_KEYBOARD_LL).
+        let k = unsafe { &*(lp as *const windows_sys::Win32::UI::WindowsAndMessaging::KBDLLHOOKSTRUCT) };
+        // 2.0.1: the probe: noted, nothing else (never a key of the user, never the terminal run)
+        if is_probe(k.flags & windows_sys::Win32::UI::WindowsAndMessaging::LLKHF_INJECTED != 0, k.dwExtraInfo) {
+            note_probe(klf_core::hooks::SEEN_CAPS_KEY);
+            // SAFETY: passes the event on unchanged.
+            return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wp, lp) };
+        }
+    }
     // the key of a hotkey (with its modifiers held); for a key-up, the key alone
     let hotkey_key = |vk: u32| {
         vk != 0 && (vk == HOTKEY_VK.load(std::sync::atomic::Ordering::SeqCst) || vk == CASE_HOTKEY_VK.load(std::sync::atomic::Ordering::SeqCst))

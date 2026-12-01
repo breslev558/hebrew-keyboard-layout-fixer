@@ -184,6 +184,14 @@ pub fn may_restore(st: &ClipState, now: &ClipObs) -> bool {
     st.seq_cap.is_some() && is_app_copy(st, now)
 }
 
+/// 2.0.1: a mouse button at the press (see `Host::wait_mouse_released`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseWait {
+    NotHeld,
+    Released,
+    StillHeld,
+}
+
 pub trait Host {
     fn foreground(&self) -> usize;
     /// 1.8.5, F10 "only the wrong words": the text with only its words typed on the wrong layout
@@ -243,6 +251,12 @@ pub trait Host {
     /// Waits (max 1.5 s) until Ctrl/Alt/Shift/Win are released, and the hotkey too when
     /// `hotkey_too` (1.9.3: not in Chrome/Edge/Electron, see `policy::hotkey_up_harmless`).
     fn wait_keys_released(&self, hotkey_too: bool) -> bool;
+    /// 2.0.1: waits (at most `timeout_ms`) until no mouse button is held, WITHOUT counting the
+    /// held button as input during the fix (it was pressed before the hotkey: a selection made with
+    /// the mouse). Hosts without a mouse: NotHeld.
+    fn wait_mouse_released(&self, _timeout_ms: u64) -> MouseWait {
+        MouseWait::NotHeld
+    }
     fn sleep(&self, ms: u64);
     /// Plain wait, without watching the user (after Ctrl+V: the destination is settled).
     fn pause(&self, ms: u64) {
@@ -381,6 +395,8 @@ const SETTLE_MAX_MS: u64 = 100;
 /// After the hotkey and modifiers are released: the key-up reaches the application first (the
 /// SendInput events are queued after it; 20 ms margin for a slow application, 50 before 1.5.1).
 const AFTER_RELEASE_MS: u64 = 20;
+/// 2.0.1: longest wait for a mouse button held at the press.
+pub const MOUSE_RELEASE_MS: u64 = 1_000;
 pub const CONSOLE_MAX_CHARS: usize = 300;
 
 /// 1.8.3: Latin text all in capitals (2 letters or more, none small), such as "AKUO": typed with
@@ -434,7 +450,7 @@ pub fn run_traced(host: &mut dyn Host, s: &AppSettings, trace: &mut Trace) -> Ou
     if target == 0 {
         return Outcome::quiet("No active window, nothing done");
     }
-    let info = host.target_info(target);
+    let mut info = host.target_info(target);
     trace.info = Some(info.clone());
 
     if policy::is_excluded(&info.exe_name, &s.excluded_processes) {
@@ -486,6 +502,22 @@ pub fn run_traced(host: &mut dyn Host, s: &AppSettings, trace: &mut Trace) -> Ou
             }
             _ => Outcome::say(Msg::ConsoleUnsupported, format!("Console window ({}), nothing done", info.window_class)),
         };
+    }
+    // 2.0.1: F10 pressed while a mouse button is still held (a selection being made with the mouse,
+    // seen 4 times on 23-24/11: 3.3 s of keys fighting the mouse, then nothing pasted): the release
+    // is awaited (1 s at most), then the field and its selection are read AGAIN, so the selection
+    // made with the mouse is the one fixed; still held = nothing done, with a clear bubble. (After
+    // the terminals: they never use a selection, and "nothing followed" must stay immediate.)
+    match host.wait_mouse_released(MOUSE_RELEASE_MS) {
+        MouseWait::NotHeld => {}
+        MouseWait::Released => {
+            info = host.target_info(target);
+            trace.info = Some(info.clone());
+            if host.foreground() != target {
+                return Outcome::say(Msg::WindowChanged, "Target window changed while the mouse button was held, nothing done");
+            }
+        }
+        MouseWait::StillHeld => return Outcome::say(Msg::MouseHeld, "Mouse button still held 1 s after the press, nothing done"),
     }
     if info.password_field {
         return Outcome::say(Msg::PasswordField, "Password field, nothing done");
@@ -954,6 +986,9 @@ fn convert_window_inner(
 const PARAGRAPH_LINES: usize = 30;
 /// ...and at most this long (ms) in all.
 const PARAGRAPH_MS: u64 = 1_500;
+/// 2.0.1: wait for each copy of the extension (a field copies in a few ms; 1.5 s each, twice, made
+/// the 3.3 s of 23/11 when a mouse button held kept the copy from coming).
+pub const PARAGRAPH_COPY_WAIT_MS: u64 = 600;
 
 fn extend_to_paragraph(host: &mut dyn Host, target: usize, st: &mut ClipState, s: &AppSettings) -> Result<(), Outcome> {
     let limit = if s.max_character_limit > 0 { s.max_character_limit as usize } else { 5_000 };
@@ -962,6 +997,12 @@ fn extend_to_paragraph(host: &mut dyn Host, target: usize, st: &mut ClipState, s
     // one displayed line back, then the selection must be exactly `before` again (the caret may
     // land elsewhere: right-to-left lines, indents, "smart Home"); otherwise nothing is pasted
     let step_back = |host: &mut dyn Host, st: &mut ClipState, before: String| -> Result<(), Outcome> {
+        // 2.0.1: the user is moving (a mouse button held, a click, a key): no key of ours against
+        // theirs; stopped with the reason, not "could not be put back"
+        if let Some(stop) = moved_during_extension(host, target, activity) {
+            collapse_ours(host, st, target);
+            return Err(stop);
+        }
         if !host.send_shrink_down() {
             collapse_ours(host, st, target);
             return Err(Outcome::say(Msg::KeysBlocked, "Shift+Down not sent, stopped"));
@@ -984,10 +1025,9 @@ fn extend_to_paragraph(host: &mut dyn Host, target: usize, st: &mut ClipState, s
     for _ in 0..PARAGRAPH_LINES {
         let before = st.captured.clone().unwrap_or_default();
         // a key typed or a click, a move, too long: stop where we are (the text selected now is `before`)
-        let why = change_reason(host, target).or_else(|| (host.user_activity() != activity).then_some((Msg::UserMoved, "key typed or click")));
-        if let Some((msg, why)) = why {
+        if let Some(stop) = moved_during_extension(host, target, activity) {
             collapse_ours(host, st, target);
-            return Err(Outcome::say(msg, format!("Target window or field changed ({why}), stopped")));
+            return Err(stop);
         }
         if host.now_ms().saturating_sub(started) > PARAGRAPH_MS {
             return Ok(());
@@ -995,7 +1035,20 @@ fn extend_to_paragraph(host: &mut dyn Host, target: usize, st: &mut ClipState, s
         if !host.send_extend_up() {
             return Ok(()); // not supported: the displayed line only, as before
         }
-        match copy_selection(host, target, st) {
+        let copy = copy_selection_within(host, target, st, PARAGRAPH_COPY_WAIT_MS, false);
+        // 2.0.1: checked again after EACH copy (it is where a button pressed meanwhile is seen)
+        if let Some(stop) = moved_during_extension(host, target, activity) {
+            collapse_ours(host, st, target);
+            return Err(stop);
+        }
+        let late = host.now_ms().saturating_sub(started) > PARAGRAPH_MS;
+        match copy {
+            // 2.0.1: too long already: a selection that grew properly is kept as it is (no more
+            // lines); anything else goes one step back below
+            Copy::Text(t) if late && !policy::contains_line_break(&t) && t.ends_with(&before) && t.chars().count() >= before.chars().count() && t.chars().count() <= limit => {
+                st.captured = Some(t);
+                return Ok(());
+            }
             Copy::Text(t) if policy::contains_line_break(&t) => return step_back(host, st, before),
             Copy::Text(t) if t == before => {
                 st.captured = Some(t); // start of the field: complete
@@ -1015,6 +1068,12 @@ fn extend_to_paragraph(host: &mut dyn Host, target: usize, st: &mut ClipState, s
         }
     }
     Ok(())
+}
+
+/// 2.0.1: why the paragraph extension must stop now (window, field, click, key, mouse button held).
+fn moved_during_extension(host: &dyn Host, target: usize, activity: Option<(u32, u32)>) -> Option<Outcome> {
+    let why = change_reason(host, target).or_else(|| (host.user_activity() != activity).then_some((Msg::UserMoved, "key typed or click")));
+    why.map(|(msg, why)| Outcome::say(msg, format!("Target window or field changed ({why}), stopped")))
 }
 
 fn select_last_word(host: &mut dyn Host, target: usize, st: &mut ClipState, trace: &mut Trace) -> Result<String, Outcome> {
@@ -1106,16 +1165,21 @@ fn terminal_still(host: &mut dyn Host, target: usize, generation: u64) -> Option
 }
 
 fn run_terminal(host: &mut dyn Host, s: &AppSettings, map: &KeyMap, target: usize) -> Outcome {
+    // 2.0.1: nothing followed is said AT ONCE, with the bubble that explains it (17 presses in a row
+    // on 24/11, each waiting 150-280 ms for the finger to leave F10 before saying nothing); a key
+    // typed after this reading changes the generation, checked again before any key is sent
+    let Some((typed, generation)) = host.terminal_typed() else {
+        return Outcome::say(Msg::TerminalRetype, "Terminal: nothing followed (Enter, Tab, arrow, click, special key or idle), nothing done");
+    };
     if !host.wait_keys_released(true) {
+        crate::terminal::wipe_string(typed);
         return Outcome::say(Msg::KeysHeld, "Keys still held after 1.5 s, nothing done");
     }
     host.sleep(20);
     if host.foreground() != target {
+        crate::terminal::wipe_string(typed);
         return Outcome::say(Msg::WindowChanged, "Target window changed, nothing done");
     }
-    let Some((typed, generation)) = host.terminal_typed() else {
-        return Outcome::say(Msg::TerminalRetype, "Terminal: nothing followed (Enter, Tab, arrow, click, special key or idle), nothing done");
-    };
     let o = terminal_inner(host, s, map, target, &typed, generation);
     crate::terminal::wipe_string(typed);
     o
@@ -1211,16 +1275,21 @@ fn conhost_around(host: &mut dyn Host, n: usize) -> Option<(String, String)> {
 }
 
 fn run_conhost(host: &mut dyn Host, s: &AppSettings, map: &KeyMap, target: usize) -> Outcome {
+    // 2.0.1: nothing followed is said AT ONCE, with the bubble that explains it (17 presses in a row
+    // on 24/11, each waiting 150-280 ms for the finger to leave F10 before saying nothing); a key
+    // typed after this reading changes the generation, checked again before any key is sent
+    let Some((typed, generation)) = host.terminal_typed() else {
+        return Outcome::say(Msg::TerminalRetype, "Console: nothing followed (Enter, Tab, arrow, click, special key or idle), nothing done");
+    };
     if !host.wait_keys_released(true) {
+        crate::terminal::wipe_string(typed);
         return Outcome::say(Msg::KeysHeld, "Keys still held after 1.5 s, nothing done");
     }
     host.sleep(20);
     if host.foreground() != target {
+        crate::terminal::wipe_string(typed);
         return Outcome::say(Msg::WindowChanged, "Target window changed, nothing done");
     }
-    let Some((typed, generation)) = host.terminal_typed() else {
-        return Outcome::say(Msg::TerminalRetype, "Console: nothing followed (Enter, Tab, arrow, click, special key or idle), nothing done");
-    };
     let o = conhost_inner(host, s, map, target, &typed, generation);
     crate::terminal::wipe_string(typed);
     o
@@ -1426,6 +1495,10 @@ mod tests {
         switch_window_after_sleeps: Cell<i32>,
         focus_moved: Cell<bool>,
         moving: Cell<bool>,
+        /// 2.0.1: a mouse button is held at the press; Some(true) = released within the wait
+        mouse_held: Option<bool>,
+        /// 2.0.1: the user presses a mouse button right after this many Shift+Up of the extension
+        mouse_down_after_extend: Option<usize>,
         events: RefCell<Vec<String>>,
         // console
         c_procs: Vec<String>,
@@ -1511,6 +1584,8 @@ mod tests {
                 switch_window_after_sleeps: Cell::new(-1),
                 focus_moved: Cell::new(false),
                 moving: Cell::new(false),
+                mouse_held: None,
+                mouse_down_after_extend: None,
                 events: RefCell::new(vec![]),
                 c_procs: vec!["cmd.exe".into()],
                 c_mode: 0x1F7,
@@ -1601,8 +1676,22 @@ mod tests {
         fn wrong_words_only(&self, _text: &str, _map: &KeyMap, _replace_caps: bool) -> Option<String> {
             self.smart.clone()
         }
+        fn wait_mouse_released(&self, timeout_ms: u64) -> MouseWait {
+            match self.mouse_held {
+                None => MouseWait::NotHeld,
+                Some(released) => {
+                    self.ev(&format!("mouse-wait-{timeout_ms}"));
+                    if released { MouseWait::Released } else { MouseWait::StillHeld }
+                }
+            }
+        }
         fn send_extend_up(&self) -> bool {
             self.ev("extend-up");
+            if let Some(n) = self.mouse_down_after_extend {
+                if self.events.borrow().iter().filter(|e| *e == "extend-up").count() > n {
+                    self.moving.set(true); // the button pressed during the copy that follows
+                }
+            }
             let n = (self.up.get() + 1).min(self.above.len() + 1);
             self.up.set(n);
             let line = self.line.clone().unwrap_or_default();
@@ -2928,6 +3017,78 @@ mod tests {
         m.line = Some("akuo".into());
         run(&mut m, &settings());
         assert_eq!(m.pasted.borrow().as_deref(), Some("שלום"));
+    }
+
+    // ---- 2.0.1 : a mouse button held ----
+
+    fn paragraph_mock() -> Mock {
+        let mut m = Mock::new();
+        *m.selected.borrow_mut() = None;
+        m.info.focus_class = "Edit".into();
+        m.line = Some("vk ".into());
+        m.above = vec!["nv ".into(), "akuo ".into()];
+        m
+    }
+
+    #[test]
+    fn mouse_held_at_the_press_is_awaited_then_nothing_if_still_held() {
+        // released within the wait: the fix goes on (the selection made with the mouse is read after)
+        let mut m = Mock::new();
+        m.mouse_held = Some(true);
+        let o = go(&mut m);
+        assert_eq!(o.msg, Some(Msg::Converted), "{}", o.log);
+        assert!(m.happened(&format!("mouse-wait-{MOUSE_RELEASE_MS}")));
+        // still held after 1 s: nothing at all (no Ctrl+C, no Shift+Home), a clear bubble
+        let mut m = paragraph_mock();
+        m.mouse_held = Some(false);
+        let o = go(&mut m);
+        assert_eq!(o.msg, Some(Msg::MouseHeld), "{}", o.log);
+        assert!(!m.happened("copy") && !m.happened("shifthome") && m.pasted.borrow().is_none());
+        assert_eq!(m.clip_text().as_deref(), Some("USER CLIPBOARD"));
+        assert!(text_has_key(Msg::MouseHeld));
+    }
+
+    fn text_has_key(m: Msg) -> bool {
+        [crate::i18n::Lang::He, crate::i18n::Lang::Fr, crate::i18n::Lang::En].iter().all(|l| crate::i18n::text(*l, m).contains("{key}"))
+    }
+
+    #[test]
+    fn mouse_pressed_during_the_paragraph_stops_with_the_reason() {
+        // 23/11: a button pressed while the selection grows: stopped at once, never Shift+Down
+        // against the mouse, never "could not be put back"
+        for after in [0, 1] {
+            let mut m = paragraph_mock();
+            m.mouse_down_after_extend = Some(after);
+            let o = go(&mut m);
+            assert_eq!(o.msg, Some(Msg::UserMoved), "{after}: {}", o.log);
+            assert!(!m.happened("shrink-down"), "{after}: no key against the mouse");
+            assert!(!o.log.contains("could not be put back"), "{}", o.log);
+            assert!(m.pasted.borrow().is_none());
+            assert_eq!(m.clip_text().as_deref(), Some("USER CLIPBOARD"), "clipboard put back");
+        }
+        // nobody moves: the whole paragraph, as before
+        let mut m = paragraph_mock();
+        let o = go(&mut m);
+        assert_eq!(o.msg, Some(Msg::Converted), "{}", o.log);
+    }
+
+    #[test]
+    fn terminal_with_nothing_followed_answers_at_once() {
+        let (mut m, s) = terminal_mock();
+        *m.t_typed.borrow_mut() = None;
+        assert_eq!(run(&mut m, &s).msg, Some(Msg::TerminalRetype));
+        assert_eq!(m.hotkey_waited.get(), None, "no wait for the finger to leave F10");
+        assert!(text_has_key(Msg::TerminalRetype));
+        // a mouse button held in the terminal: still at once, never "release the mouse button"
+        let (mut m, s) = terminal_mock();
+        *m.t_typed.borrow_mut() = None;
+        m.mouse_held = Some(false);
+        assert_eq!(run(&mut m, &s).msg, Some(Msg::TerminalRetype));
+        assert!(!m.happened(&format!("mouse-wait-{MOUSE_RELEASE_MS}")));
+        // something followed: the release is awaited as before
+        let (mut m, s) = terminal_mock();
+        assert_eq!(run(&mut m, &s).msg, Some(Msg::Converted));
+        assert_eq!(m.hotkey_waited.get(), Some(true));
     }
 
     // ---- 1.8.5 : F10 only the wrong words ----

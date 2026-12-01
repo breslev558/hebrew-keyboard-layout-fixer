@@ -266,6 +266,31 @@ pub fn autostart_managed() -> bool {
     reg_value_exists(HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY)
 }
 
+/// 2.0.1: the start with Windows is ensured by the installation in another way (a scheduled task
+/// at logon, a deployment tool): it writes a non-empty text value `AutostartBy` under
+/// SOFTWARE\KeyboardLayoutFixer (this user or the whole PC). The settings then say "managed"
+/// instead of an unticked box that looks like "never starts" while it does.
+pub fn autostart_by_installer() -> bool {
+    let key = wide("Software\\KeyboardLayoutFixer");
+    let val = wide("AutostartBy");
+    [(HKEY_CURRENT_USER, 0), (HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY)].iter().any(|&(root, flags)| {
+        // SAFETY: valid strings; the size is written by Windows; key closed.
+        unsafe {
+            let mut hk: HKEY = null_mut();
+            if RegOpenKeyExW(root, key.as_ptr(), 0, KEY_QUERY_VALUE | flags, &mut hk) != ERROR_SUCCESS {
+                return false;
+            }
+            // REG_SZ (1) holding at least one character (with or without its final NUL)
+            let mut data = [0u16; 64];
+            let (mut kind, mut size) = (0u32, std::mem::size_of_val(&data) as u32);
+            let r = RegQueryValueExW(hk, val.as_ptr(), null(), &mut kind, data.as_mut_ptr() as *mut u8, &mut size);
+            RegCloseKey(hk);
+            // (a longer text, ERROR_MORE_DATA, is not empty either)
+            (r == ERROR_SUCCESS && kind == 1 && data.iter().take(size as usize / 2).any(|&c| c != 0)) || (r == ERROR_MORE_DATA && kind == 1)
+        }
+    })
+}
+
 pub fn autostart_user() -> bool {
     reg_value_exists(HKEY_CURRENT_USER, 0)
 }

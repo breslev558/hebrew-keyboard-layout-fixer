@@ -736,6 +736,12 @@ unsafe fn key_proc_inner(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         // SAFETY: for HC_ACTION, l points to a KBDLLHOOKSTRUCT.
         let k = unsafe { &*(l as *const KBDLLHOOKSTRUCT) };
+        // 2.0.1: the probe of the hooks: noted only (injected anyway, so never the user's typing)
+        if input::is_probe(k.flags & LLKHF_INJECTED != 0, k.dwExtraInfo) {
+            input::note_probe(klf_core::hooks::SEEN_TYPING_KEY);
+            // SAFETY: passes the event on.
+            return unsafe { CallNextHookEx(null_mut(), code, w, l) };
+        }
         // our own typing (the fix) and other programs' injected keys are not the user's typing
         if k.flags & LLKHF_INJECTED == 0 {
             let msg = w as u32;
@@ -795,6 +801,16 @@ unsafe fn key_proc_inner(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
 
 unsafe extern "system" fn mouse_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     LAST_EVENT.store(input::tick32(), Ordering::Relaxed);
+    if code == HC_ACTION as i32 {
+        // SAFETY: for HC_ACTION, l points to a MSLLHOOKSTRUCT.
+        let m = unsafe { &*(l as *const MSLLHOOKSTRUCT) };
+        // 2.0.1: the probe of the hooks (a move of 0,0): noted, nothing else
+        if input::is_probe(m.flags & LLMHF_INJECTED != 0, m.dwExtraInfo) {
+            input::note_probe(klf_core::hooks::SEEN_TYPING_MOUSE);
+            // SAFETY: passes the event on.
+            return unsafe { CallNextHookEx(null_mut(), code, w, l) };
+        }
+    }
     // Ctrl with the wheel (zoom) or with a button is not a Ctrl tap
     if code == HC_ACTION as i32 && matches!(w as u32, WM_MOUSEWHEEL | WM_MOUSEHWHEEL | WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN) {
         CTRLTAP.with(|c| c.borrow_mut().cancel());
@@ -1418,7 +1434,26 @@ fn guard_check() {
 /// itself after 15 minutes.
 static BRAKED_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-pub fn check_hooks() -> bool {
+/// 2.0.1: the typing hooks look lost (see `input::suspect`): to be confirmed by the probe.
+pub fn suspect() -> bool {
+    BRAKED_AT.load(Ordering::SeqCst) == 0 && active() && input::hook_lost(LAST_EVENT.load(Ordering::SeqCst)) && !input::foreground_hides_input()
+}
+
+/// 2.0.1: the probe bits these hooks must set when alive (only the hooks installed).
+pub fn probe_expect() -> u32 {
+    let mut e = 0;
+    if !KHOOK.with(|h| h.get()).is_null() {
+        e |= klf_core::hooks::SEEN_TYPING_KEY;
+    }
+    if !MHOOK.with(|h| h.get()).is_null() {
+        e |= klf_core::hooks::SEEN_TYPING_MOUSE;
+    }
+    e
+}
+
+/// 2.0.1: reinstalled only when the probe CONFIRMED the loss (`confirmed_lost`); the safety brake
+/// counts confirmed losses only.
+pub fn check_hooks(confirmed_lost: bool) -> bool {
     let braked = BRAKED_AT.load(Ordering::SeqCst);
     if braked != 0 {
         if tick().saturating_sub(braked) < 15 * 60_000 {
@@ -1429,17 +1464,12 @@ pub fn check_hooks() -> bool {
         apply();
         return true;
     }
-    if !active() || !input::hook_lost(LAST_EVENT.load(Ordering::SeqCst)) || input::foreground_hides_input() {
+    if !active() || !confirmed_lost {
         return true;
     }
-    // at most once every 30 s (never a loop); the time is written only when repairing
-    static LAST_FIX: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    // 2.0.1: only reached for a loss confirmed by the probe, which comes at most every 30 s: no
+    // second 30 s limit here (a confirmed loss is never left waiting for the next probe)
     let now = tick();
-    let last = LAST_FIX.load(Ordering::SeqCst);
-    if last != 0 && now.saturating_sub(last) < 30_000 {
-        return true;
-    }
-    LAST_FIX.store(now, Ordering::SeqCst);
     // 1.8.6, safety brake: removed 3 times within 5 minutes = the hook is too slow on this PC;
     // fixing while typing stops (with a warning) rather than coming back again and again
     static REPAIRS: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
@@ -1450,7 +1480,7 @@ pub fn check_hooks() -> bool {
         r.len() >= 3
     };
     if many {
-        log("Typing hooks removed by Windows 3 times in 5 minutes: fixing while typing stopped for 15 minutes (safety brake)");
+        log("Typing hooks removed by Windows 3 times in 5 minutes (confirmed by the probe): fixing while typing stopped for 15 minutes (safety brake)");
         stop();
         BRAKED_AT.store(now, Ordering::SeqCst);
         REPAIRS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
@@ -1458,7 +1488,7 @@ pub fn check_hooks() -> bool {
         crate::bubble::show(text(l, Msg::HookBrake), l.is_rtl(), None, 0, false);
         return false;
     }
-    log("Typing hooks removed by Windows: put back");
+    log("Typing hooks removed by Windows (confirmed: the probe was not seen): put back");
     stop();
     start();
     active()

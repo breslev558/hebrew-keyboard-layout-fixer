@@ -3,6 +3,7 @@ pub mod bubble;
 pub mod convert;
 pub mod diag;
 pub mod flow;
+pub mod hooks;
 pub mod i18n;
 pub mod indicator;
 pub mod layouts;

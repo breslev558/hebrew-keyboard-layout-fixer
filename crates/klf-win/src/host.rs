@@ -191,6 +191,25 @@ impl Host for WinHost {
     fn wait_keys_released(&self, hotkey_too: bool) -> bool {
         input::wait_keys_released(if hotkey_too { self.hotkey_vk } else { 0 }, 1500)
     }
+    fn wait_mouse_released(&self, timeout_ms: u64) -> klf_core::flow::MouseWait {
+        use klf_core::flow::MouseWait;
+        // 2.0.1: never through `sleep` (it would take the held button as input during the fix)
+        if !input::mouse_held() {
+            return MouseWait::NotHeld;
+        }
+        let start = std::time::Instant::now();
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            let waited = start.elapsed().as_millis() as u64;
+            if !input::mouse_held() {
+                crate::util::log(&format!("Mouse button held at the press: released after {waited} ms, the selection made with the mouse is used"));
+                return MouseWait::Released;
+            }
+            if waited >= timeout_ms {
+                return MouseWait::StillHeld;
+            }
+        }
+    }
     fn user_moving(&self) -> bool {
         self.watch_user();
         self.moved.get()

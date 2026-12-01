@@ -1193,7 +1193,8 @@ fn fill_controls() {
         }
     }
     update_dependents();
-    let managed = sys::autostart_managed();
+    // 2.0.1: also when the installation starts the program in another way (sys::autostart_by_installer)
+    let managed = sys::autostart_managed() || sys::autostart_by_installer();
     MANAGED.with(|c| c.set(managed));
     if managed {
         set_text(ID_AUTOSTART, text(l, Msg::AutostartManaged));

@@ -189,6 +189,13 @@ jobs:
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File tests-e2e\console.ps1
           exit $LASTEXITCODE
+      - name: Sonde des crochets (vue par chaque crochet, aucune réinstallation, 2.0.1)
+        if: success() || failure()
+        timeout-minutes: 5
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests-e2e\sonde.ps1
+          exit $LASTEXITCODE
       - name: Audit visuel (toutes les fenêtres, 3 langues, 150 % et 200 %, contraste élevé, désinstallation)
         if: success() || failure()
         timeout-minutes: 15

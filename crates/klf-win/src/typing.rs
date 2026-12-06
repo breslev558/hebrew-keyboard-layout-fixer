@@ -57,8 +57,6 @@ struct PendingMark {
     hwnd: usize,
     /// the 4 characters as these keys typed them on that layout
     typed: String,
-    /// started after a space/Enter/Tab typed (false: after a click, checked where readable)
-    sure: bool,
 }
 /// a pause longer than this starts a new run
 const PAUSE_MS: u64 = 15_000;
@@ -574,6 +572,9 @@ fn on_key(vk: u32, sc: u32) -> bool {
     if !want_t && !want_r && !want_m {
         return false;
     }
+    // 2.0.3 (relecture Fable): any key after "/rtl" ("/rtlClaude" typed fast, Backspace, Enter
+    // held back by the chat guard...) cancels the mark not yet typed, before any other branch
+    PENDING_MARK.with(|p| p.borrow_mut().take());
     // 1.9.5: never in a terminal (a password may be typed there without being shown)
     if input::terminal_front() {
         BUF.with(|b| b.borrow_mut().clear());
@@ -619,8 +620,6 @@ fn on_key(vk: u32, sc: u32) -> bool {
     PENDING_SHOW.with(|p| p.borrow_mut().take());
     PENDING.with(|p| p.borrow_mut().take());
     PENDING_REPL.with(|p| p.borrow_mut().take());
-    // (relecture Fable) "/rtlClaude" typed fast: the key after "/rtl" cancels the mark not yet typed
-    PENDING_MARK.with(|p| p.borrow_mut().take());
     let paused = now.saturating_sub(LAST_KEY.with(|l| l.replace(now))) > PAUSE_MS;
     let other_window = BUF_HWND.with(|h| h.replace(fg)) != fg;
     if paused || other_window {
@@ -718,12 +717,7 @@ fn mark_key(vk: u32, sc: u32, hkl: u32, fg: usize) -> bool {
         MARKS.with(|m| m.borrow_mut().interrupt());
         return false;
     }
-    let Some((mark, sure)) = MARKS.with(|m| {
-        let mut m = m.borrow_mut();
-        m.key(sc).map(|k| (k, m.sure()))
-    }) else {
-        return false;
-    };
+    let Some(mark) = MARKS.with(|m| m.borrow_mut().key(sc)) else { return false };
     // what these keys typed on this layout, to check it before the caret where it can be read
     let keys: &[u32] = if mark == klf_core::marks::RLM { &[klf_core::marks::SC_SLASH, klf_core::marks::SC_R, klf_core::marks::SC_T, klf_core::marks::SC_L] } else { &[klf_core::marks::SC_SLASH, klf_core::marks::SC_L, klf_core::marks::SC_T, klf_core::marks::SC_R] };
     let typed: String = MAPS.with(|m| {
@@ -734,7 +728,7 @@ fn mark_key(vk: u32, sc: u32, hkl: u32, fg: usize) -> bool {
     if !klf_core::marks::typed_ok(&typed) {
         return false;
     }
-    PENDING_MARK.with(|p| *p.borrow_mut() = Some(PendingMark { mark, hwnd: fg, typed, sure }));
+    PENDING_MARK.with(|p| *p.borrow_mut() = Some(PendingMark { mark, hwnd: fg, typed }));
     post(MARK);
     true
 }
@@ -754,12 +748,13 @@ pub fn mark_now(second: bool) {
     if t::is_code_editor(&info.exe_name) {
         return;
     }
+    // where the text before the caret can be read (Edit, RichEdit), it must be "/rtl" at the
+    // start of the field or after a space, also after a click ("site.com" + click + "/rtl" is
+    // never touched). Elsewhere (WhatsApp, browsers: the main use, often right after a click in
+    // the message box) it cannot be read: the keys typed since the click are trusted, as for the
+    // text replacements (a click placed right after "site.com" then "/rtl" is the accepted risk,
+    // relecture Fable 2).
     let readable = focus_text_readable();
-    // after a click or in a window just entered, only where the text before the caret can be
-    // read: it must then start the field or follow a space ("site.com/rtl" is never touched)
-    if !p.sure && !readable {
-        return;
-    }
     if readable && !text_before_caret(&p.typed, true) {
         if second {
             log("Direction mark: text changed, nothing done");

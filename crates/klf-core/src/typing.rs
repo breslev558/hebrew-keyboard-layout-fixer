@@ -72,6 +72,9 @@ pub const PREFIX_GAP: f64 = 1.0;
 /// 2.0.3, F10 "only the wrong words": a word next to a wrong one follows it when its reading is
 /// among this many most common words of the other language (and 4 times more frequent).
 pub const COMMON_READING_RANK: u32 = 2_000;
+/// 2.0.3: a word kept as it is (4 letters or more) and among this many most common words of its language counts twice
+/// as a right word when deciding whether a whole script was typed on the wrong layout.
+pub const SURE_WORD_RANK: u32 = 1_000;
 
 /// The personal file: one word per line; "-word" = never fix this word as typed; "+word" = a word
 /// fixed with F10, fixed at once next time. "#" comments.
@@ -624,12 +627,14 @@ pub fn convert_wrong_words(text: &str, dict: &Dict, convert: impl Fn(&str) -> St
             if letters(&t) < 2 {
                 continue;
             }
-            // a final letter inside a Hebrew word ("םון" = "oui") never happens in Hebrew: it is
-            // sure to be typed on the wrong layout and counts twice
+            // sure signs count twice on both sides: a final letter inside a Hebrew word ("םון" =
+            // "oui") never happens in Hebrew, it was typed on the wrong layout; a very common word
+            // of 4 letters or more ("תודה", "call") is surely right as it is (relecture Fable 2;
+            // short ones such as "או" are too often what another language reads as: "tu")
             let impossible = he && has_inner_final(&t);
             let real = !impossible && (kept(&t) || if he { dict.is_he(&t) } else { dict.is_en(&t) });
             if real {
-                known += 1
+                known += if letters(&t) >= 4 && dict.rank(&t, he).is_some_and(|r| r < SURE_WORD_RANK) { 2 } else { 1 }
             } else {
                 unknown += if impossible { 2 } else { 1 }
             }
@@ -1643,6 +1648,10 @@ mod cases {
             let typed = format!("{k} {}", conv(w));
             assert_eq!(convert_wrong_words(&typed, &d, conv), Some(format!("{k} {w}")), "{typed}");
         }
+        // (relecture Fable 2) a very common Hebrew word next to a flagged word and an impossible
+        // one ("oui" typed on the Hebrew layout = "םון"): it stays
+        let typed = format!("תודה {}", conv("see oui"));
+        assert!(convert_wrong_words(&typed, &d, conv).is_some_and(|r| r.starts_with("תודה ")), "{typed}");
         // nothing wrong: None (the caller converts everything, as before)
         assert_eq!(convert_wrong_words("שלום לכולם", &d, conv), None);
         assert_eq!(convert_wrong_words("hello world", &d, conv), None);

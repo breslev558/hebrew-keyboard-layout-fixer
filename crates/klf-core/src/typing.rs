@@ -69,6 +69,9 @@ pub const SHORT_OWN_RANK: u32 = 3_000;
 pub const SHORT_OTHER_RANK: u32 = 300;
 /// A Hebrew word with prefixes ("וכשהלכתי"): what was typed must also look less like English.
 pub const PREFIX_GAP: f64 = 1.0;
+/// 2.0.3, F10 "only the wrong words": a word next to a wrong one follows it when its reading is
+/// among this many most common words of the other language (and 4 times more frequent).
+pub const COMMON_READING_RANK: u32 = 2_000;
 
 /// The personal file: one word per line; "-word" = never fix this word as typed; "+word" = a word
 /// fixed with F10, fixed at once next time. "#" comments.
@@ -569,7 +572,10 @@ pub fn convert_wrong_words(text: &str, dict: &Dict, convert: impl Fn(&str) -> St
             // rank 1 844, between two wrong words reads "are", rank 30)
             let both = k > 0 && k + 1 < flags.len() && flags[k - 1] && flags[k + 1] && info[k - 1].1 == *he && info[k + 1].1 == *he;
             let sandwiched = both && letters(t) <= 3 && dict.rank(r, !*he).is_some_and(|x| dict.rank(t, *he).is_none_or(|o| x.saturating_mul(20) < o));
-            if near && (short_word_follows(dict, t, r, *he) || one_letter || sandwiched) {
+            // 2.0.3: next to a wrong word, a word whose reading is a very common word of the other
+            // language, far more frequent than what was typed ("go" = עם, "ביקבל" = "check")
+            let common_reading = letters(t) >= 2 && dict.rank(r, !*he).is_some_and(|x| x < COMMON_READING_RANK && dict.rank(t, *he).is_none_or(|o| x.saturating_mul(4) < o));
+            if near && (short_word_follows(dict, t, r, *he) || one_letter || sandwiched || common_reading) {
                 flags[k] = true;
             }
         }
@@ -594,6 +600,35 @@ pub fn convert_wrong_words(text: &str, dict: &Dict, convert: impl Fn(&str) -> St
             }
         }
         k = e + 1;
+    }
+    // 2.0.3: for each script, the words left as they are must be real words of their language. A
+    // French sentence typed on the Hebrew layout ("םון השד ט בםמאןמוק" = "oui vas y continue")
+    // reads as French, which no list knows: only its English-looking words were flagged, so F10
+    // fixed only "continue" (the last words), seen very often on 06/12. When the words kept in
+    // that script are at least as many unknown words as known ones, the whole script was typed on
+    // the wrong layout: all its words are converted (the words of the other script stay).
+    for he in [false, true] {
+        let idx: Vec<usize> = (0..flags.len()).filter(|&j| info[j].1 == he && letters(&parts[words[j]].0) >= 1).collect();
+        if !idx.iter().any(|&j| flags[j]) {
+            continue;
+        }
+        let (mut known, mut unknown) = (0usize, 0usize);
+        for &j in idx.iter().filter(|&&j| !flags[j]) {
+            let t = core_of(&parts[words[j]].0, he);
+            if letters(&t) < 2 {
+                continue;
+            }
+            let real = dict.personal(&t) || dict.never(&t) || (!he && (all_caps(&t) || code_like(&t))) || if he { !has_inner_final(&t) && dict.is_he(&t) } else { dict.is_en(&t) };
+            if real { known += 1 } else { unknown += 1 }
+        }
+        if unknown > 0 && unknown >= known {
+            for &j in &idx {
+                let t = &parts[words[j]].0;
+                if !dict.never(t) && !dict.personal(t) && !(!he && (all_caps(t) || code_like(t))) {
+                    flags[j] = true;
+                }
+            }
+        }
     }
     let mut out = String::with_capacity(text.len());
     let mut k = 0;
@@ -1576,6 +1611,19 @@ mod cases {
         // blanks and line breaks kept exactly
         let typed = format!("שלום\r\n  {}", conv("מה שלומך"));
         assert_eq!(convert_wrong_words(&typed, &d, conv).as_deref(), Some("שלום\r\n  מה שלומך"));
+        // 2.0.3: a FRENCH sentence typed on the Hebrew layout reads as French, which no list knows:
+        // only "continue" looked wrong and F10 fixed only the last word (06/12); now all of it
+        for fr in ["oui vas y continue", "je veux que tu verifies les journaux", "est ce que tu peux le faire", "non pas comme ca"] {
+            assert_eq!(convert_wrong_words(&conv(fr), &d, conv).unwrap_or_else(|| conv(&conv(fr))), fr);
+        }
+        // ...a word next to a wrong one whose reading is a very common word ("go" = עם)
+        assert_eq!(convert_wrong_words(&conv("יש בעיה עם התוכנה"), &d, conv).as_deref(), Some("יש בעיה עם התוכנה"));
+        assert_eq!(convert_wrong_words(&conv("i want to check this"), &d, conv).as_deref(), Some("i want to check this"));
+        // ...while the right words of a mixed text still stay
+        for (k, w) in [("check the", "קובץ חדש"), ("open the file and", "תבדוק אותו"), ("go to the", "תיקייה הזאת"), ("is it", "בסדר"), ("hello", "how are you")] {
+            let typed = format!("{k} {}", conv(w));
+            assert_eq!(convert_wrong_words(&typed, &d, conv), Some(format!("{k} {w}")), "{typed}");
+        }
         // nothing wrong: None (the caller converts everything, as before)
         assert_eq!(convert_wrong_words("שלום לכולם", &d, conv), None);
         assert_eq!(convert_wrong_words("hello world", &d, conv), None);

@@ -195,6 +195,10 @@ pub struct AppSettings {
     /// 1.8.2: the user's text replacements ("@@" -> an email), off and empty by default
     #[serde(rename = "TextReplacements", deserialize_with = "de_bool_false")]
     pub text_replacements: bool,
+    /// 2.0.3: "/rtl" and "/ltr" typed at the start of a word become the invisible direction marks
+    /// U+200F / U+200E (public version, on by default)
+    #[serde(rename = "DirectionMarks", deserialize_with = "de_bool_true")]
+    pub direction_marks: bool,
     // --- new in 1.5.5 : update in one click (public per-user install only) ---
     #[serde(rename = "CheckUpdates", deserialize_with = "de_bool_true")]
     pub check_updates: bool,
@@ -345,6 +349,7 @@ impl Default for AppSettings {
             preferred_latin_layout: 0,
             typing_sound: false,
             text_replacements: false,
+            direction_marks: true,
             update_skip_tag: String::new(),
             update_skip_at: 0,
             ui_language: UiLanguage::Auto,

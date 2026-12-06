@@ -69,6 +69,9 @@ const ID_NOTE_WORDS: i32 = 303;
 const ID_REPLACEMENTS: i32 = 279;
 const ID_NOTE_SHORTCUTS: i32 = 304;
 const ID_REPLACEMENTS_FILE: i32 = 280;
+// 2.0.3: "/rtl" and "/ltr" become the invisible direction marks
+const ID_MARKS: i32 = 316;
+const ID_NOTE_MARKS: i32 = 317;
 const ID_NOTE_TYPING: i32 = 282;
 // Programs
 const ID_LBL_RULE_OFF: i32 = 284;
@@ -130,7 +133,7 @@ const PAGE_GENERAL: &[i32] = &[
     ID_COPY_RESULT,
 ];
 const PAGE_KEYS: &[i32] = &[ID_LBL_HOTKEY, ID_HOTKEY, ID_NOTE_HOTKEY, ID_LBL_HOTKEY_CASE, ID_HOTKEY_CASE, ID_NOTE_HOTKEY_CASE, ID_SWITCH, ID_NOTE_SWITCH, ID_CAREFUL, ID_NOTE_CAREFUL];
-const PAGE_TYPING: &[i32] = &[ID_TYPING, ID_NOTE_TYPING_ON, ID_TYPING_WORDS, ID_NOTE_WORDS, ID_REPLACEMENTS, ID_NOTE_SHORTCUTS, ID_REPLACEMENTS_FILE, ID_NOTE_TYPING];
+const PAGE_TYPING: &[i32] = &[ID_TYPING, ID_NOTE_TYPING_ON, ID_TYPING_WORDS, ID_NOTE_WORDS, ID_REPLACEMENTS, ID_NOTE_SHORTCUTS, ID_REPLACEMENTS_FILE, ID_MARKS, ID_NOTE_MARKS, ID_NOTE_TYPING];
 const PAGE_APPS: &[i32] = &[
     ID_LBL_RULE_OFF, ID_RULE_OFF, ID_NOTE_RULE_OFF, ID_LBL_RULE_SEL, ID_RULE_SEL, ID_NOTE_RULE_SEL, ID_NOTE_RULES2, ID_ONE_LANGUAGE,
     ID_NOTE_ONE_LANGUAGE, ID_ONE_LANGUAGE_FILE,
@@ -151,14 +154,14 @@ const PAGE_ADV: usize = 4;
 pub const PAGE_ABOUT: usize = 5;
 /// grey explanation lines (never reached by Tab; never just before a field, whose name they would become)
 const NOTE_IDS: &[i32] = &[
-    ID_NOTE_ENABLED, ID_NOTE_PREVIEW, ID_NOTE_HOTKEY, ID_NOTE_HOTKEY_CASE, ID_NOTE_SWITCH, ID_NOTE_CAREFUL, ID_NOTE_TYPING_ON, ID_NOTE_WORDS, ID_NOTE_SHORTCUTS, ID_NOTE_TYPING, ID_NOTE_RULE_OFF,
+    ID_NOTE_ENABLED, ID_NOTE_PREVIEW, ID_NOTE_HOTKEY, ID_NOTE_HOTKEY_CASE, ID_NOTE_SWITCH, ID_NOTE_CAREFUL, ID_NOTE_TYPING_ON, ID_NOTE_WORDS, ID_NOTE_SHORTCUTS, ID_NOTE_MARKS, ID_NOTE_TYPING, ID_NOTE_RULE_OFF,
     ID_NOTE_RULE_SEL, ID_NOTE_RULES2, ID_NOTE_ONE_LANGUAGE, ID_ADV_HEAD, ID_NOTE_MESSENGER, ID_NOTE_LIMIT,
 ];
 /// 2.0.0: what a page gives up when it does not fit any more, all at
 /// once: its grey lines, and on the Help page the privacy line and the About text. The options
 /// keep their explanation as a description for a screen reader.
 const HIDEABLE_IDS: &[i32] = &[
-    ID_NOTE_ENABLED, ID_NOTE_PREVIEW, ID_NOTE_HOTKEY, ID_NOTE_HOTKEY_CASE, ID_NOTE_SWITCH, ID_NOTE_CAREFUL, ID_NOTE_TYPING_ON, ID_NOTE_WORDS, ID_NOTE_SHORTCUTS, ID_NOTE_RULE_OFF, ID_NOTE_RULE_SEL,
+    ID_NOTE_ENABLED, ID_NOTE_PREVIEW, ID_NOTE_HOTKEY, ID_NOTE_HOTKEY_CASE, ID_NOTE_SWITCH, ID_NOTE_CAREFUL, ID_NOTE_TYPING_ON, ID_NOTE_WORDS, ID_NOTE_SHORTCUTS, ID_NOTE_MARKS, ID_NOTE_RULE_OFF, ID_NOTE_RULE_SEL,
     ID_NOTE_RULES2, ID_NOTE_ONE_LANGUAGE, ID_ADV_HEAD, ID_NOTE_MESSENGER, ID_NOTE_LIMIT, ID_PRIVACY, ID_ABOUT_TEXT,
 ];
 /// Help page: the controls the technical report covers when it is shown
@@ -358,7 +361,7 @@ const PROPID_ACC_NAME_: windows_sys::core::GUID = windows_sys::core::GUID::from_
 const PROPID_ACC_DESCRIPTION_: windows_sys::core::GUID = windows_sys::core::GUID::from_u128(0x4d48dfe4_bd3f_491f_a648_492d6f20c588);
 const NAMED_IDS: [i32; 8] = [ID_BUBBLE_POS, ID_TAB, ID_GITHUB, ID_ORIGIN, ID_ABOUT_TEXT, ID_WORK_MODE, ID_RESULT, ID_DIAG_TEXT];
 /// (clear_acc_names clears BOTH the name and the description of every control of both lists)
-const DESCRIBED_IDS: [i32; 13] = [ID_ENABLED, ID_DIRECTION, ID_CAREFUL, ID_LIMIT, ID_DELAY, ID_RULE_OFF, ID_RULE_SEL, ID_PREVIEW, ID_SWITCH, ID_TYPING, ID_REPLACEMENTS, ID_MESSENGER, ID_TYPING_WORDS];
+const DESCRIBED_IDS: [i32; 14] = [ID_ENABLED, ID_DIRECTION, ID_CAREFUL, ID_LIMIT, ID_DELAY, ID_RULE_OFF, ID_RULE_SEL, ID_PREVIEW, ID_SWITCH, ID_TYPING, ID_REPLACEMENTS, ID_MESSENGER, ID_TYPING_WORDS, ID_MARKS];
 // Method numbers in the vtable, from oleacc.h (IAccPropServicesVtbl: QueryInterface 0, AddRef 1,
 // Release 2, SetPropValue 3, SetPropServer 4, ClearProps 5, SetHwndProp 6, SetHwndPropStr 7,
 // SetHwndPropServer 8, ClearHwndProps 9). Checked against the header by tools/verifier-vtables.py
@@ -413,6 +416,7 @@ fn set_acc_names(l: Lang, key: &str) {
         (ID_SWITCH, PROPID_ACC_DESCRIPTION_, t(Msg::NoteSwitch)),
         (ID_TYPING, PROPID_ACC_DESCRIPTION_, t(Msg::NoteTypingOn)),
         (ID_REPLACEMENTS, PROPID_ACC_DESCRIPTION_, t(Msg::NoteShortcuts)),
+        (ID_MARKS, PROPID_ACC_DESCRIPTION_, t(Msg::NoteMarks)),
         (ID_MESSENGER, PROPID_ACC_DESCRIPTION_, text_with_key(l, Msg::NoteMessenger, key)),
     ];
     with_acc_props(|p| {
@@ -555,7 +559,11 @@ fn page_layout(page: usize, k: i32, notes: bool) -> (Vec<Place>, i32) {
             v.push((ID_NOTE_SHORTCUTS, x0 + ind, y, full - ind, note2));
             y += gap(note2) + 6;
             v.push((ID_REPLACEMENTS_FILE, x0 + ind, y, 180, 26));
-            y += 38;
+            y += 32;
+            v.push((ID_MARKS, x0, y, full, 20));
+            y += 20;
+            v.push((ID_NOTE_MARKS, x0 + ind, y, full - ind, note2));
+            y += gap(note2) + 10;
             v.push((ID_NOTE_TYPING, x0, y, full, 3 * note - 4));
             y += 3 * note - 4;
         }
@@ -1068,6 +1076,8 @@ fn fill_controls() {
         (ID_REPLACEMENTS, Msg::MenuReplacements),
         (ID_NOTE_SHORTCUTS, Msg::NoteShortcuts),
         (ID_REPLACEMENTS_FILE, Msg::MenuReplacementsFile),
+        (ID_MARKS, Msg::CheckMarks),
+        (ID_NOTE_MARKS, Msg::NoteMarks),
         (ID_LBL_RULE_OFF, Msg::LabelRulesDisabled),
         (ID_NOTE_RULE_OFF, Msg::NoteRuleOff),
         (ID_LBL_RULE_SEL, Msg::LabelRulesSelection),
@@ -1153,6 +1163,7 @@ fn fill_controls() {
         (ID_TYPING_SOUND, s.typing_sound),
         (ID_MESSENGER, s.messenger_guard),
         (ID_REPLACEMENTS, s.text_replacements),
+        (ID_MARKS, s.direction_marks),
         (ID_ONE_LANGUAGE, s.one_language_programs),
     ] {
         set_checked(id, on && typing);
@@ -1250,6 +1261,7 @@ fn on_defaults() {
         2 => {
             check(ID_TYPING, !typing, d.typing_suggestions);
             check(ID_REPLACEMENTS, !typing, d.text_replacements);
+            check(ID_MARKS, !typing, d.direction_marks);
         }
         3 => {
             check(ID_ONE_LANGUAGE, !typing, d.one_language_programs);
@@ -1358,6 +1370,7 @@ fn read_controls() -> Option<AppSettings> {
     s.typing_sound = keep(no_typing, old.typing_sound, ID_TYPING_SOUND);
     s.messenger_guard = keep(no_typing, old.messenger_guard, ID_MESSENGER);
     s.text_replacements = keep(no_typing, old.text_replacements, ID_REPLACEMENTS);
+    s.direction_marks = keep(no_typing, old.direction_marks, ID_MARKS);
     s.one_language_programs = keep(no_typing, old.one_language_programs, ID_ONE_LANGUAGE);
     s.check_updates = keep(!crate::update::allowed(true) || lk.check_updates, old.check_updates, ID_AUTO_UPDATE);
     if crate::report::enabled() {
@@ -1987,6 +2000,8 @@ pub fn open() {
         create("BUTTON", "", check, 0, ID_REPLACEMENTS);
         create("STATIC", "", note, 0, ID_NOTE_SHORTCUTS);
         create("BUTTON", "", button, 0, ID_REPLACEMENTS_FILE);
+        create("BUTTON", "", check, 0, ID_MARKS);
+        create("STATIC", "", note, 0, ID_NOTE_MARKS);
         create("STATIC", "", note, 0, ID_NOTE_TYPING);
         // Programs
         create("STATIC", "", stat, 0, ID_LBL_RULE_OFF);

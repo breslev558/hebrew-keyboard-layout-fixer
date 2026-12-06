@@ -244,6 +244,8 @@ pub enum Msg {
     NoteTypingOn,
     NoteWords,
     NoteShortcuts,
+    CheckMarks,
+    NoteMarks,
     NoteRuleOff,
     NoteRuleSel,
     NoteOneLanguage,
@@ -292,7 +294,7 @@ pub const ALL_MSGS: &[Msg] = &[
     Msg::CheckSound, Msg::CheckConsole, Msg::CheckTerminal, Msg::NameBubblePosition, Msg::NameSettingsPages, Msg::CheckAutostart, Msg::AutostartManaged, Msg::LabelLanguage,
     Msg::LanguageAuto, Msg::ButtonSave, Msg::ButtonClose, Msg::ButtonAbout, Msg::HotkeyInvalid, Msg::SaveFailed, Msg::AutostartFailed, Msg::AboutText, Msg::IndicatorCapsOn, Msg::IndicatorCapsOff, Msg::CheckIndicator, Msg::SchoolManaged, Msg::ButtonExport, Msg::ButtonImport, Msg::ButtonUndoImport, Msg::ImportConfirm, Msg::ImportNothing, Msg::ImportFailed, Msg::ImportTooBig, Msg::ImportNotJson, Msg::ImportUnknownFormat, Msg::ImportNewerFormat, Msg::ImportUnreadable, Msg::MenuRestoreClipboard, Msg::MenuCheckUpdates, Msg::MenuPreview, Msg::WelcomeTitle, Msg::WelcomeText, Msg::WelcomeTry, Msg::WelcomeClose, Msg::WelcomeNoMore, Msg::MenuInstallUpdate, Msg::UpdateAvailable, Msg::UpdateInstalling, Msg::UpdateFailed, Msg::ClipboardRestoredLater, Msg::ClipboardNotRestoredNewCopy, Msg::ImportDone, Msg::ExportDone, Msg::UndoConfirm, Msg::UndoNone, Msg::CheckLastWord, Msg::TabSimple, Msg::TabAdvanced, Msg::TabDiagnostic, Msg::LabelHotkeyLayout, Msg::LabelHotkeyCase, Msg::LabelWorkshop, Msg::WorkFollow, Msg::WorkToLatin, Msg::WorkToHebrew, Msg::WorkCase, Msg::ButtonCopyResult, Msg::LabelText, Msg::CheckCareful, Msg::CheckCapsOff, Msg::LabelLimit, Msg::LabelDelay, Msg::LabelExcluded, Msg::NumberInvalid, Msg::DiagNone, Msg::DiagLast, Msg::ButtonCopyDiag, Msg::ButtonRefresh, Msg::DiagCopied, Msg::CopyFailed, Msg::LayoutsLine, Msg::MenuReports, Msg::MenuReportProblem, Msg::MenuSendReport, Msg::MenuReportAlways, Msg::MenuReportNever, Msg::ReportAskTitle, Msg::ReportAskText, Msg::ReportSent, Msg::ReportFailed, Msg::ReportDialogText, Msg::ReportPreviewLabel, Msg::ReportSend, Msg::ReportCancel, Msg::MenuTyping, Msg::TypingReady, Msg::TypingFailed, Msg::MenuTypingWords, Msg::TypingUndone, Msg::TypingWordsHelp, Msg::MenuDoubleShift, Msg::MenuTypingSound, Msg::QuickBrake, Msg::HookBrake, Msg::MenuCtrlTap, Msg::MenuMessengerGuard, Msg::MessengerWarning, Msg::MenuOneLanguage, Msg::MenuOneLanguageFile, Msg::OneLanguageHelp, Msg::TypingRestored, Msg::HookLost, Msg::MenuF10WrongWords, Msg::DormantFullscreen, Msg::DormantExcluded, Msg::DormantCodeEditor, Msg::DormantSensitive, Msg::MenuReplacements, Msg::MenuReplacementsFile, Msg::ReplacementsHelp, Msg::ButtonCheckUpdate, Msg::UpdateUpToDate, Msg::UpdateCheckFailed, Msg::UpdatesManaged,
     Msg::TabGeneral, Msg::TabConversion, Msg::TabTyping, Msg::TabApps, Msg::TabAbout, Msg::LabelLanguageFixed, Msg::CheckEnabled, Msg::NoteEnabled, Msg::NoteCareful, Msg::NoteDirection, Msg::NoteLimitDelay, Msg::NoteNotHere, Msg::NoteRules, Msg::LabelRulesDisabled, Msg::LabelRulesSelection, Msg::NoteRulesHow, Msg::ButtonDefaults, Msg::ButtonSendReport, Msg::TipPausedUntil,
-    Msg::NotePreview, Msg::NameWorkMode, Msg::NoteHotkey, Msg::NoteHotkeyCase, Msg::HotkeyTaken, Msg::NoteSwitch, Msg::NoteTypingOn, Msg::NoteWords, Msg::NoteShortcuts, Msg::NoteRuleOff, Msg::NoteRuleSel, Msg::NoteOneLanguage, Msg::AdvancedNothing, Msg::AdvancedChanged, Msg::AdvDirection, Msg::AdvWrongWords, Msg::AdvDoubleShift, Msg::AdvCtrlTap, Msg::AdvTerminal, Msg::AdvTypingSound, Msg::AdvMessenger, Msg::AdvLimit, Msg::AdvDelay, Msg::NoteMessenger, Msg::PrivacyLine, Msg::ButtonShowReport, Msg::ButtonHideReport, Msg::NameReport, Msg::LabelReports, Msg::ReportModeAsk, Msg::ReportModeAlways, Msg::ReportModeNever, Msg::LinkOurs, Msg::LinkOrigin, Msg::NoticeNewSettings, Msg::NoticeLastWord, Msg::NoticeDoubleShift,
+    Msg::NotePreview, Msg::NameWorkMode, Msg::NoteHotkey, Msg::NoteHotkeyCase, Msg::HotkeyTaken, Msg::NoteSwitch, Msg::NoteTypingOn, Msg::NoteWords, Msg::NoteShortcuts, Msg::CheckMarks, Msg::NoteMarks, Msg::NoteRuleOff, Msg::NoteRuleSel, Msg::NoteOneLanguage, Msg::AdvancedNothing, Msg::AdvancedChanged, Msg::AdvDirection, Msg::AdvWrongWords, Msg::AdvDoubleShift, Msg::AdvCtrlTap, Msg::AdvTerminal, Msg::AdvTypingSound, Msg::AdvMessenger, Msg::AdvLimit, Msg::AdvDelay, Msg::NoteMessenger, Msg::PrivacyLine, Msg::ButtonShowReport, Msg::ButtonHideReport, Msg::NameReport, Msg::LabelReports, Msg::ReportModeAsk, Msg::ReportModeAlways, Msg::ReportModeNever, Msg::LinkOurs, Msg::LinkOrigin, Msg::NoticeNewSettings, Msg::NoticeLastWord, Msg::NoticeDoubleShift,
 ];
 
 /// `{key}` in a text is replaced by the hotkey name (e.g. F10).
@@ -907,6 +909,12 @@ pub fn text(lang: Lang, m: Msg) -> &'static str {
         (NoteShortcuts, He) => "מקלידים קיצור ומקבלים טקסט מלא. למשל: @@ ← כתובת המייל שלכם.",
         (NoteShortcuts, Fr) => "Tapez quelques signes, le texte entier s'écrit. Ex. : @@ → votre e-mail.",
         (NoteShortcuts, En) => "Type a few characters, get the full text. E.g. @@ → your email.",
+        (CheckMarks, He) => "סימני כיוון נסתרים (/rtl, /ltr)\u{200F}",
+        (CheckMarks, Fr) => "Marques de direction invisibles (/rtl, /ltr)",
+        (CheckMarks, En) => "Invisible direction marks (/rtl, /ltr)",
+        (NoteMarks, He) => "מקלידים /rtl בתחילת מילה: סימן נסתר מיישר את השורה לימין, גם כשהיא מתחילה באנגלית. /ltr: לשמאל.",
+        (NoteMarks, Fr) => "Tapez /rtl en début de mot : un signe invisible aligne la ligne à droite, même si elle commence en anglais. /ltr : à gauche.",
+        (NoteMarks, En) => "Type /rtl at the start of a word: an invisible sign lines the text up on the right, even when it starts in English. /ltr: on the left.",
         (NoteRuleOff, He) => "משחקים, תוכנות רגישות ועוד: כאן שום דבר לא מתוקן, גם לא בזמן ההקלדה.",
         (NoteRuleOff, Fr) => "Jeux, logiciels sensibles… : ici, rien n'est corrigé, même pendant la frappe.",
         (NoteRuleOff, En) => "Games, sensitive software…: nothing is fixed here, not even while typing.",

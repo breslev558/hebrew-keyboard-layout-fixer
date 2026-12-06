@@ -124,6 +124,7 @@ pub fn keep_own_choices(current: &AppSettings, mut new: AppSettings) -> AppSetti
     new.messenger_guard = current.messenger_guard;
     new.one_language_programs = current.one_language_programs;
     new.text_replacements = current.text_replacements; // also watches the keys
+    new.direction_marks = current.direction_marks;
     new.typing_skip_code_editors = current.typing_skip_code_editors;
     keep_program_marks(current, new)
 }

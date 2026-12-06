@@ -46,6 +46,8 @@ const GUARD: usize = 13;
 const TIMING: usize = 14;
 const UIA_FREE: usize = 15;
 const UIA_PASSWORD: usize = 16;
+/// 2.0.3: "/rtl" or "/ltr" just typed: the direction mark is typed in its place
+const MARK: usize = 17;
 /// a pause longer than this starts a new run
 const PAUSE_MS: u64 = 15_000;
 /// a proposal stays valid this long
@@ -295,6 +297,11 @@ thread_local! {
     static ENTER_HELD: Cell<bool> = const { Cell::new(false) };
     static TOKEN: RefCell<klf_core::replace::Token> = RefCell::new(klf_core::replace::Token::default());
     static PENDING_REPL: RefCell<Option<(String, usize)>> = const { RefCell::new(None) };
+    /// 2.0.3: "/rtl" and "/ltr" become the invisible direction marks
+    static WANT_MARKS: Cell<bool> = const { Cell::new(false) };
+    static MARKS: RefCell<klf_core::marks::MarkSeq> = RefCell::new(klf_core::marks::MarkSeq::default());
+    /// (mark, window, the 4 characters as the keys typed them on that layout; empty = unknown)
+    static PENDING_MARK: RefCell<Option<(char, usize, String)>> = const { RefCell::new(None) };
     /// characters with Shift, for shortcuts such as "@@" (prepared outside the hook too)
     static MAPS_SHIFT: RefCell<HashMap<u32, HashMap<u32, char>>> = RefCell::new(HashMap::new());
     static TABLES_AT: Cell<u64> = const { Cell::new(0) };
@@ -341,6 +348,8 @@ pub fn apply() {
     WANT_REPL.with(|w| w.set(repl));
     let ctrl = s.ctrl_tap_language && allowed();
     WANT_CTRLTAP.with(|w| w.set(ctrl));
+    let marks = s.direction_marks && allowed();
+    WANT_MARKS.with(|w| w.set(marks));
     let guard = s.messenger_guard && typing;
     WANT_GUARD.with(|w| w.set(guard));
     if repl {
@@ -350,7 +359,7 @@ pub fn apply() {
     if s.f10_only_wrong_words && allowed() && !dict_ready() {
         load_lists();
     }
-    if !typing && !repl && !ctrl {
+    if !typing && !repl && !ctrl && !marks {
         stop();
         app::refresh_dormant(None);
         return;
@@ -377,6 +386,9 @@ pub fn reset() {
     LAST_FIX.with(|p| p.borrow_mut().take());
     TOKEN.with(|b| b.borrow_mut().interrupt()); // "ho" + click + "tel" is not the shortcut "tel"
     PENDING_REPL.with(|p| p.borrow_mut().take());
+    // (a click or another window: the next key starts a word)
+    MARKS.with(|m| m.borrow_mut().boundary());
+    PENDING_MARK.with(|p| p.borrow_mut().take());
 }
 
 /// Reads every installed layout once, outside the hook.
@@ -547,7 +559,8 @@ fn focus_and_layout() -> (usize, u32) {
 fn on_key(vk: u32, sc: u32) -> bool {
     let want_t = WANT_TYPING.with(|w| w.get()) && dict_ready_fast();
     let want_r = WANT_REPL.with(|w| w.get());
-    if !want_t && !want_r {
+    let want_m = WANT_MARKS.with(|w| w.get());
+    if !want_t && !want_r && !want_m {
         return false;
     }
     // 1.9.5: never in a terminal (a password may be typed there without being shown)
@@ -595,13 +608,24 @@ fn on_key(vk: u32, sc: u32) -> bool {
     PENDING_SHOW.with(|p| p.borrow_mut().take());
     PENDING.with(|p| p.borrow_mut().take());
     PENDING_REPL.with(|p| p.borrow_mut().take());
-    if now.saturating_sub(LAST_KEY.with(|l| l.replace(now))) > PAUSE_MS || BUF_HWND.with(|h| h.replace(fg)) != fg {
+    let paused = now.saturating_sub(LAST_KEY.with(|l| l.replace(now))) > PAUSE_MS;
+    let other_window = BUF_HWND.with(|h| h.replace(fg)) != fg;
+    if paused || other_window {
         BUF.with(|b| b.borrow_mut().clear());
         TOKEN.with(|b| b.borrow_mut().interrupt());
+    }
+    if other_window {
+        MARKS.with(|m| m.borrow_mut().boundary());
     }
     // modifiers alone change nothing (AltGr = left Ctrl + right Alt: its own presses must not
     // end the shortcut being typed); the key typed WITH them decides
     if matches!(vk as u16, VK_SHIFT | VK_LSHIFT | VK_RSHIFT | VK_CAPITAL | VK_CONTROL | VK_LCONTROL | VK_RCONTROL | VK_MENU | VK_LMENU | VK_RMENU | VK_LWIN | VK_RWIN) {
+        return false;
+    }
+    if want_m && mark_key(vk, sc, hkl, fg) {
+        // "/rtl" or "/ltr" was typed: it is not a word to fix nor the end of a shortcut
+        BUF.with(|b| b.borrow_mut().clear());
+        TOKEN.with(|b| b.borrow_mut().interrupt());
         return false;
     }
     let hebrew = hkl & 0x3FF == 0x0D; // primary language of the layout: Hebrew
@@ -661,6 +685,64 @@ fn on_key(vk: u32, sc: u32) -> bool {
         }
     }
     false
+}
+
+/// 2.0.3 (keyboard hook): follows the keys for "/rtl" and "/ltr" (the keys, whatever the layout);
+/// true when one was just completed (its mark is then typed from the UI thread, `mark_now`).
+fn mark_key(vk: u32, sc: u32, hkl: u32, fg: usize) -> bool {
+    match vk as u16 {
+        VK_SPACE | VK_RETURN | VK_TAB => {
+            MARKS.with(|m| m.borrow_mut().boundary());
+            return false;
+        }
+        VK_BACK | VK_DELETE | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_HOME | VK_END | VK_PRIOR | VK_NEXT | VK_ESCAPE => {
+            MARKS.with(|m| m.borrow_mut().interrupt());
+            return false;
+        }
+        _ => {}
+    }
+    if down(VK_CONTROL) || down(VK_MENU) || down(VK_LWIN) || down(VK_RWIN) || down(VK_SHIFT) {
+        MARKS.with(|m| m.borrow_mut().interrupt());
+        return false;
+    }
+    let Some(mark) = MARKS.with(|m| m.borrow_mut().key(sc)) else { return false };
+    // what these keys typed on this layout, to check it before the caret where it can be read
+    let keys: &[u32] = if mark == klf_core::marks::RLM { &[klf_core::marks::SC_SLASH, klf_core::marks::SC_R, klf_core::marks::SC_T, klf_core::marks::SC_L] } else { &[klf_core::marks::SC_SLASH, klf_core::marks::SC_L, klf_core::marks::SC_T, klf_core::marks::SC_R] };
+    let typed: String = MAPS.with(|m| {
+        m.try_borrow().ok().and_then(|m| m.get(&hkl).map(|t| keys.iter().map(|k| t.get(k).copied()).collect::<Option<String>>())).flatten().unwrap_or_default()
+    });
+    PENDING_MARK.with(|p| *p.borrow_mut() = Some((mark, fg, typed)));
+    post(MARK);
+    true
+}
+
+/// 2.0.3 (UI thread): the 4 characters of "/rtl" or "/ltr" are replaced by the mark. Never in a
+/// code editor, a terminal, a password box, a sensitive program, a program set to "fix nothing",
+/// a full-screen program or game; where the text can be read, it must be exactly what was typed.
+fn mark_now() {
+    let Some((mark, hwnd, typed)) = PENDING_MARK.with(|p| p.borrow_mut().take()) else { return };
+    let fg = target::foreground();
+    if fg as usize != hwnd || fullscreen_or_game() {
+        return;
+    }
+    let Some(info) = window_info_ok(fg, false) else { return };
+    if t::is_code_editor(&info.exe_name) {
+        return;
+    }
+    // (the last key may not have reached the field yet: looked at again once, 40 ms later)
+    let seen = || typed.is_empty() || text_before_caret(&typed, true);
+    if !seen() && !{ std::thread::sleep(std::time::Duration::from_millis(40)); seen() } {
+        log("Direction mark: text changed, nothing done");
+        return;
+    }
+    if !input::replace(klf_core::marks::TYPED_CHARS, &mark.to_string()) {
+        log("Direction mark: could not be typed");
+        return;
+    }
+    // the words followed no longer match the screen
+    PENDING.with(|p| p.borrow_mut().take());
+    BUF.with(|b| b.borrow_mut().clear());
+    log(if mark == klf_core::marks::RLM { "Direction mark typed (right to left)" } else { "Direction mark typed (left to right)" });
 }
 
 /// 1.8.2, the text replacements: what was typed since the last space (any visible character),
@@ -826,6 +908,7 @@ pub fn on_message_l(code: WPARAM, l: LPARAM) {
         }
         UNDO => undo(),
         REPLACE => replace_now(),
+        MARK => mark_now(),
         REPL_REFRESH => refresh_replacements(false),
         VERIFY => verify_fix(),
         CTRL_EN | CTRL_HE if !fullscreen_or_game() => {

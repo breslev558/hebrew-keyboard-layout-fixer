@@ -1909,6 +1909,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             0
         }
+        WM_TIMER if wparam == crate::typing::TIMER_MARK => {
+            // SAFETY: our own timer.
+            unsafe { KillTimer(hwnd, crate::typing::TIMER_MARK) };
+            crate::typing::mark_now(true); // 2.0.3: second look before a direction mark
+            0
+        }
         WM_TIMER if wparam == TIMER_PROBE => {
             hooks_verdict(hwnd);
             0

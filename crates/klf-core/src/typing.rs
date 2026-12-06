@@ -573,8 +573,9 @@ pub fn convert_wrong_words(text: &str, dict: &Dict, convert: impl Fn(&str) -> St
             let both = k > 0 && k + 1 < flags.len() && flags[k - 1] && flags[k + 1] && info[k - 1].1 == *he && info[k + 1].1 == *he;
             let sandwiched = both && letters(t) <= 3 && dict.rank(r, !*he).is_some_and(|x| dict.rank(t, *he).is_none_or(|o| x.saturating_mul(20) < o));
             // 2.0.3: next to a wrong word, a word whose reading is a very common word of the other
-            // language, far more frequent than what was typed ("go" = עם, "ביקבל" = "check")
-            let common_reading = letters(t) >= 2 && dict.rank(r, !*he).is_some_and(|x| x < COMMON_READING_RANK && dict.rank(t, *he).is_none_or(|o| x.saturating_mul(4) < o));
+            // language, far more frequent than what was typed ("go" = עם, "ביקבל" = "check"); never
+            // a Latin name with a capital ("Avi" next to Hebrew typed in English)
+            let common_reading = letters(t) >= 2 && !(!*he && t.chars().next().is_some_and(char::is_uppercase)) && dict.rank(r, !*he).is_some_and(|x| x < COMMON_READING_RANK && dict.rank(t, *he).is_none_or(|o| x.saturating_mul(4) < o));
             if near && (short_word_follows(dict, t, r, *he) || one_letter || sandwiched || common_reading) {
                 flags[k] = true;
             }
@@ -612,19 +613,32 @@ pub fn convert_wrong_words(text: &str, dict: &Dict, convert: impl Fn(&str) -> St
         if !idx.iter().any(|&j| flags[j]) {
             continue;
         }
+        // (relecture Fable) a word kept as written: protected by the user ("-word", the personal
+        // list), capitals or code, or a Latin name ("call Dvir" + Hebrew typed in English: "Dvir"
+        // is a name, not a sign that "call" was mistyped). Judged on the same cleaned word for
+        // the count and for the conversion.
+        let kept = |t: &str| dict.personal(t) || dict.never(t) || (!he && (all_caps(t) || code_like(t) || t.chars().next().is_some_and(char::is_uppercase)));
         let (mut known, mut unknown) = (0usize, 0usize);
         for &j in idx.iter().filter(|&&j| !flags[j]) {
             let t = core_of(&parts[words[j]].0, he);
             if letters(&t) < 2 {
                 continue;
             }
-            let real = dict.personal(&t) || dict.never(&t) || (!he && (all_caps(&t) || code_like(&t))) || if he { !has_inner_final(&t) && dict.is_he(&t) } else { dict.is_en(&t) };
-            if real { known += 1 } else { unknown += 1 }
+            // a final letter inside a Hebrew word ("םון" = "oui") never happens in Hebrew: it is
+            // sure to be typed on the wrong layout and counts twice
+            let impossible = he && has_inner_final(&t);
+            let real = !impossible && (kept(&t) || if he { dict.is_he(&t) } else { dict.is_en(&t) });
+            if real {
+                known += 1
+            } else {
+                unknown += if impossible { 2 } else { 1 }
+            }
         }
-        if unknown > 0 && unknown >= known {
+        // (relecture Fable) at least 2 unknown words and more unknown than known: one name, brand
+        // or typo next to a single flagged word is not enough to rewrite a right word
+        if unknown >= 2 && unknown > known {
             for &j in &idx {
-                let t = &parts[words[j]].0;
-                if !dict.never(t) && !dict.personal(t) && !(!he && (all_caps(t) || code_like(t))) {
+                if !kept(&core_of(&parts[words[j]].0, he)) {
                     flags[j] = true;
                 }
             }
@@ -1621,6 +1635,11 @@ mod cases {
         assert_eq!(convert_wrong_words(&conv("i want to check this"), &d, conv).as_deref(), Some("i want to check this"));
         // ...while the right words of a mixed text still stay
         for (k, w) in [("check the", "קובץ חדש"), ("open the file and", "תבדוק אותו"), ("go to the", "תיקייה הזאת"), ("is it", "בסדר"), ("hello", "how are you")] {
+            let typed = format!("{k} {}", conv(w));
+            assert_eq!(convert_wrong_words(&typed, &d, conv), Some(format!("{k} {w}")), "{typed}");
+        }
+        // (relecture Fable) one name or typo next to a single flagged word: the right words stay
+        for (k, w) in [("call Dvir", "עכשיו"), ("ask Moshe", "מחר"), ("send it to Avi", "בבקשה")] {
             let typed = format!("{k} {}", conv(w));
             assert_eq!(convert_wrong_words(&typed, &d, conv), Some(format!("{k} {w}")), "{typed}");
         }

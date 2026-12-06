@@ -48,6 +48,18 @@ const UIA_FREE: usize = 15;
 const UIA_PASSWORD: usize = 16;
 /// 2.0.3: "/rtl" or "/ltr" just typed: the direction mark is typed in its place
 const MARK: usize = 17;
+/// 2.0.3 (relecture Fable): timer of the main window for the second look at the text before the
+/// caret, 40 ms later (the hooks' thread is never put to sleep)
+pub const TIMER_MARK: usize = 13;
+/// a direction mark waiting to be typed (UI thread)
+struct PendingMark {
+    mark: char,
+    hwnd: usize,
+    /// the 4 characters as these keys typed them on that layout
+    typed: String,
+    /// started after a space/Enter/Tab typed (false: after a click, checked where readable)
+    sure: bool,
+}
 /// a pause longer than this starts a new run
 const PAUSE_MS: u64 = 15_000;
 /// a proposal stays valid this long
@@ -300,8 +312,7 @@ thread_local! {
     /// 2.0.3: "/rtl" and "/ltr" become the invisible direction marks
     static WANT_MARKS: Cell<bool> = const { Cell::new(false) };
     static MARKS: RefCell<klf_core::marks::MarkSeq> = RefCell::new(klf_core::marks::MarkSeq::default());
-    /// (mark, window, the 4 characters as the keys typed them on that layout; empty = unknown)
-    static PENDING_MARK: RefCell<Option<(char, usize, String)>> = const { RefCell::new(None) };
+    static PENDING_MARK: RefCell<Option<PendingMark>> = const { RefCell::new(None) };
     /// characters with Shift, for shortcuts such as "@@" (prepared outside the hook too)
     static MAPS_SHIFT: RefCell<HashMap<u32, HashMap<u32, char>>> = RefCell::new(HashMap::new());
     static TABLES_AT: Cell<u64> = const { Cell::new(0) };
@@ -386,8 +397,8 @@ pub fn reset() {
     LAST_FIX.with(|p| p.borrow_mut().take());
     TOKEN.with(|b| b.borrow_mut().interrupt()); // "ho" + click + "tel" is not the shortcut "tel"
     PENDING_REPL.with(|p| p.borrow_mut().take());
-    // (a click or another window: the next key starts a word)
-    MARKS.with(|m| m.borrow_mut().boundary());
+    // (a click or another window: the caret may be anywhere, relecture Fable)
+    MARKS.with(|m| m.borrow_mut().unknown());
     PENDING_MARK.with(|p| p.borrow_mut().take());
 }
 
@@ -608,6 +619,8 @@ fn on_key(vk: u32, sc: u32) -> bool {
     PENDING_SHOW.with(|p| p.borrow_mut().take());
     PENDING.with(|p| p.borrow_mut().take());
     PENDING_REPL.with(|p| p.borrow_mut().take());
+    // (relecture Fable) "/rtlClaude" typed fast: the key after "/rtl" cancels the mark not yet typed
+    PENDING_MARK.with(|p| p.borrow_mut().take());
     let paused = now.saturating_sub(LAST_KEY.with(|l| l.replace(now))) > PAUSE_MS;
     let other_window = BUF_HWND.with(|h| h.replace(fg)) != fg;
     if paused || other_window {
@@ -615,7 +628,7 @@ fn on_key(vk: u32, sc: u32) -> bool {
         TOKEN.with(|b| b.borrow_mut().interrupt());
     }
     if other_window {
-        MARKS.with(|m| m.borrow_mut().boundary());
+        MARKS.with(|m| m.borrow_mut().unknown());
     }
     // modifiers alone change nothing (AltGr = left Ctrl + right Alt: its own presses must not
     // end the shortcut being typed); the key typed WITH them decides
@@ -705,13 +718,23 @@ fn mark_key(vk: u32, sc: u32, hkl: u32, fg: usize) -> bool {
         MARKS.with(|m| m.borrow_mut().interrupt());
         return false;
     }
-    let Some(mark) = MARKS.with(|m| m.borrow_mut().key(sc)) else { return false };
+    let Some((mark, sure)) = MARKS.with(|m| {
+        let mut m = m.borrow_mut();
+        m.key(sc).map(|k| (k, m.sure()))
+    }) else {
+        return false;
+    };
     // what these keys typed on this layout, to check it before the caret where it can be read
     let keys: &[u32] = if mark == klf_core::marks::RLM { &[klf_core::marks::SC_SLASH, klf_core::marks::SC_R, klf_core::marks::SC_T, klf_core::marks::SC_L] } else { &[klf_core::marks::SC_SLASH, klf_core::marks::SC_L, klf_core::marks::SC_T, klf_core::marks::SC_R] };
     let typed: String = MAPS.with(|m| {
         m.try_borrow().ok().and_then(|m| m.get(&hkl).map(|t| keys.iter().map(|k| t.get(k).copied()).collect::<Option<String>>())).flatten().unwrap_or_default()
     });
-    PENDING_MARK.with(|p| *p.borrow_mut() = Some((mark, fg, typed)));
+    // (relecture Fable) only where these keys are "/" r t l (or their Hebrew letters): not on
+    // AZERTY ("!rtl"), not when the layout could not be read (nothing is erased blindly)
+    if !klf_core::marks::typed_ok(&typed) {
+        return false;
+    }
+    PENDING_MARK.with(|p| *p.borrow_mut() = Some(PendingMark { mark, hwnd: fg, typed, sure }));
     post(MARK);
     true
 }
@@ -719,22 +742,37 @@ fn mark_key(vk: u32, sc: u32, hkl: u32, fg: usize) -> bool {
 /// 2.0.3 (UI thread): the 4 characters of "/rtl" or "/ltr" are replaced by the mark. Never in a
 /// code editor, a terminal, a password box, a sensitive program, a program set to "fix nothing",
 /// a full-screen program or game; where the text can be read, it must be exactly what was typed.
-fn mark_now() {
-    let Some((mark, hwnd, typed)) = PENDING_MARK.with(|p| p.borrow_mut().take()) else { return };
+/// `second`: the look again 40 ms later (TIMER_MARK).
+pub fn mark_now(second: bool) {
+    let Some(p) = PENDING_MARK.with(|p| p.borrow_mut().take()) else { return };
     let fg = target::foreground();
-    if fg as usize != hwnd || fullscreen_or_game() {
+    if fg as usize != p.hwnd || fullscreen_or_game() {
         return;
     }
+    // (password box, elevated or console window, sensitive program, "fix nothing": refused here)
     let Some(info) = window_info_ok(fg, false) else { return };
     if t::is_code_editor(&info.exe_name) {
         return;
     }
-    // (the last key may not have reached the field yet: looked at again once, 40 ms later)
-    let seen = || typed.is_empty() || text_before_caret(&typed, true);
-    if !seen() && !{ std::thread::sleep(std::time::Duration::from_millis(40)); seen() } {
-        log("Direction mark: text changed, nothing done");
+    let readable = focus_text_readable();
+    // after a click or in a window just entered, only where the text before the caret can be
+    // read: it must then start the field or follow a space ("site.com/rtl" is never touched)
+    if !p.sure && !readable {
         return;
     }
+    if readable && !text_before_caret(&p.typed, true) {
+        if second {
+            log("Direction mark: text changed, nothing done");
+            return;
+        }
+        // the last key may not have reached the field yet: looked at once more, 40 ms later,
+        // without holding the hooks' thread (any key or click meanwhile cancels it)
+        PENDING_MARK.with(|x| *x.borrow_mut() = Some(p));
+        // SAFETY: a timer on our own window, no pointers.
+        unsafe { SetTimer(app::main_window(), TIMER_MARK, 40, None) };
+        return;
+    }
+    let mark = p.mark;
     if !input::replace(klf_core::marks::TYPED_CHARS, &mark.to_string()) {
         log("Direction mark: could not be typed");
         return;
@@ -908,7 +946,7 @@ pub fn on_message_l(code: WPARAM, l: LPARAM) {
         }
         UNDO => undo(),
         REPLACE => replace_now(),
-        MARK => mark_now(),
+        MARK => mark_now(false),
         REPL_REFRESH => refresh_replacements(false),
         VERIFY => verify_fix(),
         CTRL_EN | CTRL_HE if !fullscreen_or_game() => {
@@ -1063,6 +1101,21 @@ pub fn text_before_caret_matches(expected: &str) -> bool {
 
 /// 1.8.2, `word_start`: the expected text must also start a word (start of the field, or a
 /// space / line break before it): "ho" + click + "tel" is not the shortcut "tel".
+/// 2.0.3: the field with the focus is one whose text can be read (Edit, RichEdit).
+fn focus_text_readable() -> bool {
+    // SAFETY: structure sized.
+    let focus = unsafe {
+        let mut gi: GUITHREADINFO = std::mem::zeroed();
+        gi.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+        if GetGUIThreadInfo(0, &mut gi) == 0 || gi.hwndFocus.is_null() {
+            return false;
+        }
+        gi.hwndFocus
+    };
+    let class = crate::platform::sys::class_name(focus);
+    class.eq_ignore_ascii_case("Edit") || class.to_ascii_lowercase().starts_with("richedit")
+}
+
 fn text_before_caret(expected: &str, word_start: bool) -> bool {
     let (focus, _) = {
         // SAFETY: structure sized.
